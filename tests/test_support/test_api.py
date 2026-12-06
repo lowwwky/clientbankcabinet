@@ -34,5 +34,5 @@ async def test_faq_unknown_category(client, faq_items):
 
 
 async def test_faq_category_case_sensitive(client, faq_items):
-    r = await client.get("/test_support/faq/карты")     # с маленькой буквы
+    r = await client.get("/test_support/faq/карты")
     assert r.status_code == 404
