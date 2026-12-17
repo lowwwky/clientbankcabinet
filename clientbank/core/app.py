@@ -25,7 +25,15 @@ def create_app(*routers: APIRouter) -> FastAPI:
             status_code=422,
             content={
                 "detail": [
-                    {"loc": e["loc"], "msg": e["msg"], "type": e["type"]}
+                    {
+                        "loc": e["loc"],
+                        "msg": {
+                            "phone": "Введите от 10 до 15 цифр, допускается + в начале",
+                            "email": "Проверьте адрес электронной почты",
+                            "avatar_url": "Укажите ссылку HTTP(S) до 500 символов без данных входа или null",
+                        }.get(e["loc"][-1], e["msg"]),
+                        "type": e["type"],
+                    }
                     for e in exc.errors()
                 ]
             },

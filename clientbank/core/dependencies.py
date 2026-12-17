@@ -25,11 +25,27 @@ async def get_current_client_id(client: CurrentClient) -> UUID:
     return client.client_id
 
 
-async def require_staff(credential: Credential) -> ClientCredential:
-    if not credential.is_superuser:
-        raise HTTPException(403, "Требуются права сотрудника")
+from core.models.user import UserRole
+
+
+async def require_admin(credential: Credential) -> ClientCredential:
+    if not credential.is_admin:
+        raise HTTPException(403, "Нужны права администратора")
+    return credential
+
+
+async def require_operator(credential: Credential) -> ClientCredential:
+    if not credential.is_admin and credential.role != UserRole.SUPPORT_OPERATOR:
+        raise HTTPException(403, "Нужны права оператора поддержки")
+    return credential
+
+
+async def require_bank_employee(credential: Credential) -> ClientCredential:
+    if not credential.is_admin and credential.role != UserRole.BANK_EMPLOYEE:
+        raise HTTPException(403, "Нужны права сотрудника банка")
     return credential
 
 
 CURRENT_CLIENT_ID = Annotated[UUID, Depends(get_current_client_id)]
-Staff = Annotated[ClientCredential, Depends(require_staff)]
+Admin = Annotated[ClientCredential, Depends(require_admin)]
+Operator = Annotated[ClientCredential, Depends(require_operator)]

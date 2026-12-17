@@ -16,7 +16,32 @@ if TYPE_CHECKING:
     from core.models.clients import Client
 
 
+from enum import StrEnum
+from sqlalchemy import Enum
+
+
+class UserRole(StrEnum):
+    CLIENT = "client"
+    SUPPORT_OPERATOR = "support_operator"
+    BANK_EMPLOYEE = "bank_employee"
+    ADMIN = "admin"
+
+
 class ClientCredential(Base, SQLAlchemyBaseUserTableUUID):
+
+    role: Mapped[UserRole] = mapped_column(
+        Enum(
+            UserRole,
+            native_enum=False,
+            values_callable=lambda roles: [r.value for r in roles],
+        ),
+        default=UserRole.CLIENT,
+        server_default="client",
+    )
+
+    @property
+    def is_admin(self) -> bool:
+        return self.is_superuser or self.role == UserRole.ADMIN
 
     client_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("clients.client_id"),
