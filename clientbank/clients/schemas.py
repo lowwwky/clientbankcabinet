@@ -81,7 +81,7 @@ class DocumentUpdate(BaseModel):
 
 class RelationIn(BaseModel):
     related_client_id: UUID
-    relation_type: Literal["Родитель", "Ребёнок"]
+    relation_type: Literal["Родитель", "Ребёнок"] | None = None
 
 
 class RelationOut(RelationIn):
