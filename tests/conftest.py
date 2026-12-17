@@ -1,44 +1,87 @@
+import os
+import secrets
+
+os.environ["APP_CONFIG__AUTH__SECRET"] = secrets.token_hex(32)
+os.environ["APP_CONFIG__AUTH__LIFETIME_SECONDS"] = "3600"
+os.environ["APP_CONFIG__DB__URL"] = "postgresql+asyncpg://localhost:1/disabled"
+os.environ["APP_CONFIG__AUTH__COOKIE_SECURE"] = "false"
+
+from sqlalchemy import event
+from core.backend import get_jwt_strategy
+from core.config import settings
+from core.models import ClientCredential
 import pytest_asyncio
 from datetime import date
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.pool import NullPool
+
 
 from main import main_app
 from core.models import Base, Client, db_helper
 
-TEST_DB_URL = "postgresql+asyncpg://user:password@localhost:5433/bankclient_test"
-
 
 @pytest_asyncio.fixture
 async def session():
-    engine = create_async_engine(TEST_DB_URL, poolclass=NullPool)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    engine = create_async_engine("sqlite+aiosqlite://")
 
-    async with engine.connect() as conn:
-        transaction = await conn.begin()
-        async with AsyncSession(
-            bind=conn,
-            join_transaction_mode="create_savepoint",
-            expire_on_commit=False,
-        ) as s:
-            yield s
-        await transaction.rollback()
-    await engine.dispose()
+    @event.listens_for(engine.sync_engine, "connect")
+    def enable_fk(connection, record):
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            yield session
+    finally:
+        await engine.dispose()
 
 
 @pytest_asyncio.fixture
-async def client(session):
+async def guest(session):
     async def override_session():
         yield session
 
     main_app.dependency_overrides[db_helper.session_getter] = override_session
-    async with AsyncClient(
-        transport=ASGITransport(app=main_app), base_url="http://test"
-    ) as c:
-        yield c
-    main_app.dependency_overrides.clear()
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=main_app), base_url="http://test"
+        ) as c:
+            yield c
+    finally:
+        main_app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def authorize(session, guest):
+    async def login(person, staff=False):
+        user = ClientCredential(
+            client_id=person.client_id,
+            email=f"{person.client_id}@example.org",
+            hashed_password="unused",
+            is_superuser=staff,
+        )
+        session.add(user)
+        await session.commit()
+        guest.cookies.clear()
+        guest.cookies.set(
+            settings.auth.cookie_name, await get_jwt_strategy().write_token(user)
+        )
+        return user
+
+    return login
+
+
+@pytest_asyncio.fixture
+async def client(guest, authorize, test_client_obj):
+    await authorize(test_client_obj)
+    return guest
+
+
+@pytest_asyncio.fixture
+async def staff(guest, authorize, second_client_obj):
+    await authorize(second_client_obj, True)
+    return guest
 
 
 @pytest_asyncio.fixture
@@ -52,6 +95,7 @@ async def test_client_obj(session):
     session.add(obj)
     await session.commit()
     return obj
+
 
 @pytest_asyncio.fixture
 async def second_client_obj(session):
