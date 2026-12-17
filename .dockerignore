@@ -1,0 +1,6 @@
+*
+!clientbank/
+!poetry.lock
+!pyproject.toml
+!README.md
+**/__pycache__
