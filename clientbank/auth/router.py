@@ -5,14 +5,33 @@ from fastapi import APIRouter, Depends, status
 
 from core.dependencies import SESSION_DEPENDENCY
 
-from .backend import authentication_backend
+from fastapi import Request, Response
+from fastapi.security import OAuth2PasswordRequestForm
+from auth import service
 from .schemas import ClientRead, RegisterIn
 from .service import register_client
-from .user_manager import UserManager, get_user_manager
-from .users import fastapi_users
+from core.user_manager import UserManager, get_user_manager
 
 router = APIRouter(prefix="/auth", tags=["Авторизация"])
-router.include_router(fastapi_users.get_auth_router(authentication_backend))
+
+
+@router.post("/login", status_code=204)
+async def login(
+    session: SESSION_DEPENDENCY,
+    manager: Annotated[UserManager, Depends(get_user_manager)],
+    form: Annotated[OAuth2PasswordRequestForm, Depends()],
+) -> Response:
+    return await service.login(session, manager, form)
+
+
+@router.post("/refresh", status_code=204)
+async def refresh(session: SESSION_DEPENDENCY, request: Request) -> Response:
+    return await service.refresh(session, request)
+
+
+@router.post("/logout", status_code=204)
+async def logout(session: SESSION_DEPENDENCY, request: Request) -> Response:
+    return await service.logout(session, request)
 
 
 @router.post(

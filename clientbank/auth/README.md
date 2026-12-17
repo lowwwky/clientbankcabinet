@@ -1,11 +1,7 @@
-```shell
-# Generate an RSA private key, of size 2048
-openssl genrsa -out jwt-private.pem 2048
-```
+# Авторизация
 
-```shell
-# Extract the public key from the key pair, which can be used in a certificate
-openssl rsa -in jwt-private.pem -outform PEM -pubout -out jwt-public.pem
-```
+Настройка описана в [README проекта](../../README.md). FastAPI Users проверяет
+email и пароль. JWT подписывается общим секретом HS256 из окружения.
+Файлы RSA и Redis для этой схемы не нужны.
 
-НЕЛЬЗЯ использовать приватный ключ !!!!!
+POST /auth/refresh обновляет пару cookie. В PostgreSQL хранится только SHA-256 случайного refresh-токена. При выходе запись удаляется.
