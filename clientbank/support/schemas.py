@@ -1,3 +1,4 @@
+from typing import Literal
 import uuid
 from datetime import datetime
 
@@ -31,7 +32,10 @@ class MessageOut(BaseModel):
 class RequestIn(BaseModel):
     reason: str = Field(min_length=1)
     description: str = Field(min_length=1)
-    operation_id: uuid.UUID | None = Field(None, description="Если оспаривается операция")
+    faq_id: uuid.UUID | None = None
+    operation_id: uuid.UUID | None = Field(
+        None, description="Если оспаривается операция"
+    )
 
 
 class RequestUpdate(BaseModel):
@@ -43,6 +47,7 @@ class RequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     request_id: uuid.UUID
+    faq_id: uuid.UUID | None = None
     operation_id: uuid.UUID | None = None
     reason: str
     description: str
@@ -51,10 +56,5 @@ class RequestOut(BaseModel):
     closed_at: datetime | None = None
 
 
-class FaqOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    faq_id: uuid.UUID
-    question: str
-    answer: str
-    category: str
+class StatusIn(BaseModel):
+    status: Literal["В работе", "Закрыто"]
