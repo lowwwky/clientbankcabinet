@@ -1,13 +1,13 @@
 from uuid import UUID
 from fastapi import APIRouter, status
 
-from core.dependencies import SESSION_DEPENDENCY, CURRENT_CLIENT_ID, Staff
+from core.dependencies import SESSION_DEPENDENCY, CURRENT_CLIENT_ID, Operator
 from support.schemas import RequestOut, RequestIn, RequestUpdate, StatusIn
+from support.employees.employees_service import change_status
 from support.service import (
     list_requests,
     open_request,
     update_request,
-    change_status,
     get_own_request,
 )
 
@@ -51,6 +51,6 @@ async def detail(
 
 @router.patch("/{request_id}/status", response_model=RequestOut)
 async def status_change(
-    session: SESSION_DEPENDENCY, staff: Staff, request_id: UUID, data: StatusIn
+    session: SESSION_DEPENDENCY, staff: Operator, request_id: UUID, data: StatusIn
 ):
-    return await change_status(session, request_id, staff.id, data.status)
+    return await change_status(session, request_id, staff, data.status)

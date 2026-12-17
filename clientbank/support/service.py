@@ -1,4 +1,3 @@
-from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -69,6 +68,8 @@ async def open_request(
     if data.faq_id:
         await get_faq(session, data.faq_id, lock=True)
     request = SupportRequest(client_id=client_id, **data.model_dump())
+    if data.operation_id:
+        request.dispute_result = "На рассмотрении"
     session.add(request)
     await session.commit()
     await session.refresh(request)
@@ -88,20 +89,3 @@ async def update_request(
     await session.commit()
     await session.refresh(request)
     return request
-
-
-async def change_status(
-    session: AsyncSession, request_id: UUID, employee_id: UUID, new_status: str
-) -> SupportRequest:
-    item = await session.get(SupportRequest, request_id, with_for_update=True)
-    if item is None:
-        raise HTTPException(404, "Обращение не найдено")
-    transitions = {"Создано": "В работе", "В работе": "Закрыто"}
-    if transitions.get(item.status) != new_status:
-        raise HTTPException(422, "Недопустимый переход статуса")
-    item.status = new_status
-    item.assigned_employee_id = employee_id
-    if new_status == "Закрыто":
-        item.closed_at = datetime.now(timezone.utc)
-    await session.commit()
-    return item
