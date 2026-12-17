@@ -2,7 +2,7 @@ from uuid import UUID
 from fastapi import APIRouter, status
 
 from core.dependencies import SESSION_DEPENDENCY, CURRENT_CLIENT_ID
-from clients.schemas import DocumentIn, DocumentOut, DocumentUpdate
+from clients.schemas import DocumentIn, DocumentOut, DocumentUpdate, DocumentTypeOut
 from clients.documents import documents_service as service
 
 router = APIRouter(prefix="/documents", tags=["Документы"])
@@ -38,7 +38,7 @@ async def update_document(
     return await service.update_document(
         session=session,
         document=document,
-        update_data=data.model_dump(exclude_none=True),
+        update_data=data.model_dump(exclude_unset=True),
     )
 
 
@@ -50,3 +50,20 @@ async def delete_document(
 ) -> None:
     document = await service.get_document(session, document_id, client_id)
     await service.delete_document(session=session, document=document)
+
+
+@router.get("/types/", response_model=list[DocumentTypeOut])
+async def types(session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID):
+    return await service.list_types(session)
+
+
+@router.get("/main/", response_model=list[DocumentOut])
+async def main_documents(session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID):
+    return await service.main_documents(session, client_id)
+
+
+@router.get("/{document_id}", response_model=DocumentOut)
+async def detail(
+    session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, document_id: UUID
+):
+    return await service.get_document(session, document_id, client_id)

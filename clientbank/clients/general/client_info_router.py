@@ -37,7 +37,7 @@ async def update_client_avatar(
     data: UpdateAvatar,
 ):
     return await update_client(
-        session=session, client=client, update_data=data.model_dump()
+        session=session, client=client, update_data=data.model_dump(mode="json")
     )
 
 
@@ -47,3 +47,8 @@ async def delete_client_info(
     client: CurrentClient,
 ) -> None:
     await remove_client(session=session, client=client)
+
+
+@router.delete("/photo/", response_model=ClientOut)
+async def delete_avatar(session: SESSION_DEPENDENCY, client: CurrentClient):
+    return await update_client(session, client, {"avatar_url": None})
