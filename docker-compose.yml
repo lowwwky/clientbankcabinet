@@ -1,4 +1,38 @@
+x-app: &app
+  build: .
+  environment:
+    APP_CONFIG__DB__URL: postgresql+asyncpg://user:${POSTGRES_PASSWORD:?}@pg:5432/bankclient
+    APP_CONFIG__AUTH__COOKIE_SECURE: ${APP_CONFIG__AUTH__COOKIE_SECURE:-false}
+    APP_CONFIG__AUTH__REFRESH_SECONDS: ${APP_CONFIG__AUTH__REFRESH_SECONDS:-604800}
+    APP_CONFIG__AUTH__SECRET: ${APP_CONFIG__AUTH__SECRET:?}
+    APP_CONFIG__AUTH__LIFETIME_SECONDS: ${APP_CONFIG__AUTH__LIFETIME_SECONDS:-3600}
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
 services:
+  migrate:
+    <<: *app
+    command: alembic -c clientbank/alembic.ini upgrade head
+    depends_on:
+      pg:
+        condition: service_healthy
+  auth:
+    <<: *app
+    command: uvicorn auth.main:app --host 0.0.0.0 --no-access-log
+    ports: ["127.0.0.1:8001:8000"]
+  clients:
+    <<: *app
+    command: uvicorn clients.main:app --host 0.0.0.0 --no-access-log
+    ports: ["127.0.0.1:8002:8000"]
+  faq:
+    <<: *app
+    command: uvicorn faq.main:app --host 0.0.0.0 --no-access-log
+    ports: ["127.0.0.1:8003:8000"]
+  support:
+    <<: *app
+    command: uvicorn support.main:app --host 0.0.0.0 --no-access-log
+    ports: ["127.0.0.1:8004:8000"]
   rabbitmq:
     image: rabbitmq:3-management-alpine
     hostname: rabbitmq
@@ -13,18 +47,18 @@ services:
       - rabbitmq-data:/var/lib/rabbitmq
 
   pg:
-    image: postgres
+    image: postgres:17
     environment:
-      POSTGRES_DB: clientbank
+      POSTGRES_DB: bankclient
       POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       PGDATA: /var/lib/postgresql/data
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - bankdata:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready" ]
+      test: [ "CMD-SHELL", "pg_isready", "-U", "user", "-d", "bankclient" ]
       interval: 5s
       timeout: 3s
       retries: 3
@@ -71,4 +105,5 @@ services:
 
 volumes:
   pgdata:
+  bankdata:
   rabbitmq-data:
