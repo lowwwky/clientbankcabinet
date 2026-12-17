@@ -1,6 +1,6 @@
 from uuid import UUID
 from fastapi import APIRouter
-from core.dependencies import SESSION_DEPENDENCY, CURRENT_CLIENT_ID, Staff
+from core.dependencies import SESSION_DEPENDENCY, CURRENT_CLIENT_ID, Admin
 from faq import service
 from faq.schemas import FaqIn, FaqOut, Vote
 
@@ -17,6 +17,11 @@ async def questions(
     return await service.list_faq(session, category, q)
 
 
+@router.get("/categories", response_model=list[str])
+async def categories(session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID):
+    return await service.categories(session)
+
+
 @router.get("/{faq_id}", response_model=FaqOut)
 async def question(
     session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, faq_id: UUID
@@ -25,17 +30,17 @@ async def question(
 
 
 @router.post("", response_model=FaqOut, status_code=201)
-async def create(session: SESSION_DEPENDENCY, staff: Staff, data: FaqIn):
+async def create(session: SESSION_DEPENDENCY, staff: Admin, data: FaqIn):
     return await service.save(session, data)
 
 
 @router.put("/{faq_id}", response_model=FaqOut)
-async def replace(session: SESSION_DEPENDENCY, staff: Staff, faq_id: UUID, data: FaqIn):
+async def replace(session: SESSION_DEPENDENCY, staff: Admin, faq_id: UUID, data: FaqIn):
     return await service.save(session, data, faq_id)
 
 
 @router.delete("/{faq_id}", status_code=204)
-async def delete(session: SESSION_DEPENDENCY, staff: Staff, faq_id: UUID) -> None:
+async def delete(session: SESSION_DEPENDENCY, staff: Admin, faq_id: UUID) -> None:
     await service.remove(session, faq_id)
 
 

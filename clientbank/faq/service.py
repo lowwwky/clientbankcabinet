@@ -54,3 +54,9 @@ async def vote(
     )
     await session.commit()
     return data
+
+
+async def categories(session: AsyncSession) -> list[str]:
+    return list(
+        await session.scalars(select(Faq.category).distinct().order_by(Faq.category))
+    )
