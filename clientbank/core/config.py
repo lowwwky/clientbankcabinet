@@ -6,13 +6,14 @@ from pydantic import BaseModel, PostgresDsn
 BASE_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BASE_DIR.parent
 
-class AuthJWT(BaseModel):
-    private_key_path: Path = ROOT_DIR / "certs" / "jwt-private.pem"
-    public_key_path: Path = ROOT_DIR / "certs" / "jwt-public.pem"
-    algorithm: str = "RS256"
-    access_token_expire_minutes: int = 15
-    refresh_token_expire_days: int = 30
-    max_failed_attempts: int = 5
+class RedisSettings(BaseModel):
+    url: str = "redis://localhost:6379/0"
+
+
+class AuthSettings(BaseModel):
+    cookie_name: str = "bank_session"
+    lifetime_seconds: int = 3600
+    cookie_secure: bool = False
 
 class DbSettings(BaseModel):
     url: PostgresDsn
@@ -40,9 +41,10 @@ class ApiPrefix(BaseModel):
 
 class Settings(BaseSettings):
     db: DbSettings
-    auth_jwt: AuthJWT = AuthJWT()
     run: RunConfig = RunConfig()
     api: ApiPrefix = ApiPrefix()
+    redis: RedisSettings = RedisSettings()
+    auth: AuthSettings = AuthSettings()
     model_config =  SettingsConfigDict(
         env_file= (
             ROOT_DIR / ".env",

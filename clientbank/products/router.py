@@ -7,9 +7,9 @@ from ..core.db import get_db
 from . import service
 from .schemas import AccountDetailOut, AccountOut, CardOut, CardRequisitesOut, CardSettingsIn
 
-router = APIRouter(tags=["Банковские продукты"])
+router = APIRouter(prefix="/products", tags=["Банковские продукты"])
 
-@router.get("/test_clients/{client_id}/accounts", response_model=list[AccountOut])
+@router.get("/clients/{client_id}/accounts", response_model=list[AccountOut])
 def get_accounts(client_id: uuid.UUID, db: Session = Depends(get_db)):
     return service.list_accounts(db, client_id)
 

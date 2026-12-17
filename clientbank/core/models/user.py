@@ -2,24 +2,27 @@ import uuid
 from datetime import datetime
 
 from fastapi_users_db_sqlalchemy import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
-from sqlalchemy import ForeignKey, String, DateTime
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import ForeignKey, DateTime
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing_extensions import TYPE_CHECKING
 
 from core.models import Base
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+    from core.models.clients import Client
 
 class ClientCredential(Base, SQLAlchemyBaseUserTableUUID):
 
     client_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("test_clients.client_id"), unique=True, nullable=False,
+        ForeignKey("clients.client_id"), unique=True, nullable=False,
     )
     failed_attempts: Mapped[int] = mapped_column(default=0)
     locked_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+
+    client: Mapped["Client"] = relationship(back_populates="credential")
 
     @classmethod
     def get_db(cls, session:"AsyncSession"):
