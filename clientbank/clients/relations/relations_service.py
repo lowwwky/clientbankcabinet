@@ -14,12 +14,7 @@ async def get_relations(
     client_id: UUID,
 ) -> list[ClientRelation]:
     result = await session.scalars(
-        select(ClientRelation).where(
-            or_(
-                ClientRelation.client_id == client_id,
-                ClientRelation.related_client_id == client_id,
-            )
-        )
+        select(ClientRelation).where(ClientRelation.client_id == client_id)
     )
     return list(result.all())
 
@@ -147,5 +142,8 @@ async def delete_client_relation(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Связи не существует."
         )
+    relation = next(
+        (item for item in relations if item.client_id == client_id), relations[0]
+    )
     await delete_relations(session=session, relations=relations)
-    return relations[0]
+    return relation

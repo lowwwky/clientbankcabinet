@@ -1,8 +1,11 @@
 # Интернет-кабинет клиента банка
 
-Четыре процесса FastAPI используют общую PostgreSQL bankclient и код core.
+Шесть процессов FastAPI используют общую PostgreSQL bankclient и код core.
 Support проверяет ссылку на FAQ через faq.service.get_faq в той же транзакции.
-Так при создании обращения не нужен дополнительный HTTP-запрос.
+Support также проверяет принадлежность операции через payments.service.get_operation_for_client.
+Payments запрашивает и изменяет счета только через функции products.service.
+Так при создании обращения или выполнении перевода не нужен дополнительный HTTP-запрос,
+и изменения можно выполнить в одной транзакции.
 Для запуска каждого процесса нужен весь пакет clientbank.
 
 ## Запуск в PowerShell
@@ -16,16 +19,51 @@ if (!(Test-Path .env.local)) {
     $db = python -c "import secrets; print(secrets.token_hex(24))"
     $key = python -c "import secrets; print(secrets.token_hex(32))"
     Get-Content .env.template | ForEach-Object {
-        $_ -replace '^POSTGRES_PASSWORD=$', "POSTGRES_PASSWORD=$db" -replace '^APP_CONFIG__AUTH__SECRET=$', "APP_CONFIG__AUTH__SECRET=$key"
+        $_ -replace '^POSTGRES_PASSWORD=$', "POSTGRES_PASSWORD=$db" -replace '^APP_CONFIG__AUTH__SECRET=$', "APP_CONFIG__AUTH__SECRET=$key" -replace 'user:password@', "user:${db}@"
     } | Set-Content -Encoding utf8 .env.local
 }
-docker compose --env-file .env.local up --build auth clients faq support
+docker compose --env-file .env.local up --build auth clients faq support products payments
 ```
 
 Compose запускает PostgreSQL 17 в отдельном томе bankdata и применяет Alembic.
 Старый том pgdata не переносится. Для запуска одного сервиса укажите только его имя.
 Открывайте /docs на 127.0.0.1 с соответствующим портом. Во всех запросах
 используйте одно имя хоста, чтобы отправлялась общая cookie.
+
+## Запуск на macOS / Linux (терминал)
+
+Установите Python 3.13, Poetry и Docker Desktop (на macOS).
+Из корневой папки один раз сгенерируйте настройки, не перезаписывая существующие:
+
+```bash
+python3.13 - <<'PYENV'
+from pathlib import Path
+from secrets import token_hex
+
+path = Path(".env.local")
+if not path.exists():
+    db = token_hex(24)
+    key = token_hex(32)
+    template = Path(".env.template").read_text()
+    path.write_text(template.replace("POSTGRES_PASSWORD=", f"POSTGRES_PASSWORD={db}")
+                    .replace("APP_CONFIG__AUTH__SECRET=", f"APP_CONFIG__AUTH__SECRET={key}")
+                    .replace("user:password@", f"user:{db}@"))
+PYENV
+docker compose --env-file .env.local up --build auth clients faq support products payments
+```
+
+Если приложения нужно запускать из PyCharm/терминала, а в Docker только БД:
+
+```bash
+poetry env use python3.13
+poetry install --no-root
+docker compose --env-file .env.local up -d --wait pg
+PYTHONPATH=clientbank poetry run alembic -c clientbank/alembic.ini upgrade head
+poetry run python main.py
+```
+
+Для отдельного сервиса: `PYTHONPATH=clientbank poetry run uvicorn products.main:app --port 8005 --no-access-log` или
+`PYTHONPATH=clientbank poetry run uvicorn payments.main:app --port 8006 --no-access-log`.
 
 ## Локальный запуск без контейнеров приложений
 
@@ -47,6 +85,8 @@ poetry run uvicorn auth.main:app --port 8001 --no-access-log
 poetry run uvicorn clients.main:app --port 8002 --no-access-log
 poetry run uvicorn faq.main:app --port 8003 --no-access-log
 poetry run uvicorn support.main:app --port 8004 --no-access-log
+poetry run uvicorn products.main:app --port 8005 --no-access-log
+poetry run uvicorn payments.main:app --port 8006 --no-access-log
 ```
 
 ## API
@@ -69,6 +109,80 @@ poetry run uvicorn support.main:app --port 8004 --no-access-log
 | support | Оператор или администратор | PATCH /support/employees/requests/{request_id}/assign, PATCH /support/employees/requests/{request_id}/status, PATCH /support/employees/requests/{request_id}/dispute |
 | support | Владелец | GET и POST /support/chats/, GET и POST /support/chats/{chat_id}/messages |
 | support | Оператор или администратор | GET /support/employees/chats/, GET и POST /support/employees/chats/{chat_id}/messages |
+
+### Банковские продукты (8005) и платежи (8006)
+
+Все маршруты ниже требуют действующей cookie `bank_session`. Идентификатор клиента
+извлекается из JWT; передавать его в запросе не нужно. Чужие и отсутствующие счета,
+карты, операции и избранные платежи возвращают 404.
+
+| Сервис | Метод и путь | Назначение |
+|---|---|---|
+| products | GET /products/accounts | Свои счета |
+| products | GET /products/accounts/{account_id} | Счёт и привязанные карты |
+| products | GET /products/accounts/{account_id}/balance | Баланс |
+| products | GET /products/accounts/{account_id}/requisites | Реквизиты счёта |
+| products | GET /products/accounts/{account_id}/tariff | Тариф |
+| products | GET /products/accounts/{account_id}/cards | Карты счёта |
+| products | GET /products/accounts/{account_id}/statement | Выписка (JSON, limit/offset) |
+| products | GET /products/cards/{card_id} | Карта с маскированным номером |
+| products | GET /products/cards/{card_id}/requisites | Реквизиты своей карты |
+| products | POST /products/cards/{card_id}/block | Блокировка |
+| products | POST /products/cards/{card_id}/freeze | Заморозка |
+| products | POST /products/cards/{card_id}/unfreeze | Разморозка |
+| products | POST /products/cards/{card_id}/reissue | Учебный перевыпуск |
+| products | PATCH /products/cards/{card_id}/settings | Настройки интернет-платежей, наличных и лимита |
+| products | PATCH /products/cards/{card_id}/limit | Лимит на одну операцию (0 — не задан) |
+| products | PATCH /products/cards/{card_id}/pin | Учебная смена ПИН-кода |
+| payments | POST /transfers | Перевод |
+| payments | POST /payments | Платёж |
+| payments | POST /topups | Пополнение |
+| payments | GET /operations | История (account_id, limit, offset — необязательные) |
+| payments | GET /operations/{operation_id} | Детали своей операции |
+| payments | GET /operations/{operation_id}/status | Статус |
+| payments | GET /operations/summary | Доходы и расходы (year, month, currency; по умолчанию текущий месяц UTC, RUB) |
+| payments | GET /favorites | Избранное |
+| payments | POST /favorites | Добавить избранное |
+| payments | DELETE /favorites/{favorite_id} | Удалить избранное |
+| payments | GET /recipients/recently | Недавние получатели по телефону |
+
+Для демонстрации счета и карты должны быть заранее добавлены в БД (в модели
+проектного решения они приходят из АБС и карточного процессинга).
+При регистрации новые счета автоматически не создаются.
+
+Примеры тел запросов (UUID заменить на полученные в GET /products/accounts):
+
+```json
+{"transfer_type":"между своими счетами","source_account_id":"<UUID>","recipient":"<UUID второго собственного счёта>","amount":"100.00"}
+```
+
+```json
+{"transfer_type":"по номеру телефона","source_account_id":"<UUID>","recipient":"+79990000000","recipient_bank":"Учебный банк","amount":"50.00"}
+```
+
+```json
+{"account_id":"<UUID>","amount":"1000.00"}
+```
+
+Переводы между своими счетами выполняются атомарно только в одной валюте.
+Для внешних переводов используются типы по номеру телефона, карты, договора
+и реквизитам. Внешние платежи, пополнение и перевыпуск — **учебная имитация**;
+подключения к реальной платёжной системе нет. При отказе заглушки баланс
+не изменяется, а в истории сохраняется неуспешная операция.
+Для списания по карте передайте `card_id`; проверяются её принадлежность,
+статус, срок действия, разрешение интернет-платежей и лимит.
+Нехватка средств, неактивный счёт или карта возвращают 409.
+Смена ПИН принимает `{"pin":"1234","old_pin":"4321"}`; при первом задании
+старый ПИН не требуется. Хранится только хеш. Это учебный механизм, не реальный
+карточный процессинг. В месячной статистике внутренние переводы не учитываются
+как доходы/расходы. Неуспешные операции также исключаются.
+
+Межсервисные функции вызываются с общей асинхронной сессией. `products.service`
+проверяет владение счётом/картой и предоставляет функции списания, зачисления
+и перевода; они не делают commit — транзакцию завершает payments.
+Выписка использует `payments.service.list_operations` и общую схему
+`payments.schemas.OperationOut`. Support использует
+`payments.service.get_operation_for_client` с той же схемой.
 
 Регистрация принимает JSON с last_name, first_name, birth_date, phone, email и password.
 Вход принимает форму username (email) и password. Ответ 204 устанавливает две HttpOnly-cookie.

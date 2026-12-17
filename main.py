@@ -9,8 +9,12 @@ from auth.router import router as auth_router
 from clients.router import router as clients_router
 from faq.router import router as faq_router
 from support.router import router as support_router
+from products.router import router as products_router
+from payments.router import router as payments_router
 
-main_app = create_app(auth_router, clients_router, faq_router, support_router)
+main_app = create_app(
+    auth_router, clients_router, faq_router, support_router, products_router, payments_router
+)
 
 if __name__ == "__main__":
     import uvicorn

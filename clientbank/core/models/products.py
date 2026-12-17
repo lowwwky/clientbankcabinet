@@ -29,3 +29,4 @@ class Card(Base):
     internet_payments_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     cash_withdrawal_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     limit: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"))
+    pin_hash: Mapped[str | None] = mapped_column(String(1024))

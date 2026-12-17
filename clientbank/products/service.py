@@ -1,55 +1,283 @@
-    import uuid
+from datetime import date
+from decimal import Decimal
+import secrets
+from uuid import UUID
 
 from fastapi import HTTPException
+from fastapi_users.password import PasswordHelper
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from core.models.products import Account, Card
-from .schemas import AccountDetailOut, CardOut, CardSettingsIn
+from products.schemas import (
+    AccountDetailOut,
+    CardOut,
+    CardPinIn,
+    CardRequisitesOut,
+    CardSettingsIn,
+)
+
+MAX_AMOUNT = Decimal("9999999999999999.99")
+password_helper = PasswordHelper()
 
 
 def mask_card(number: str) -> str:
     digits = number.replace(" ", "")
     return "**** **** **** " + digits[-4:]
 
+
 def card_out(card: Card) -> CardOut:
     return CardOut(
-        card_id=card.card_id, account_id=card.account_id, masked_number=mask_card(card.card_number),
-        card_type=card.card_type, expiration_date=card.expiration_date, status=card.status,
+        card_id=card.card_id,
+        account_id=card.account_id,
+        masked_number=mask_card(card.card_number),
+        card_type=card.card_type,
+        expiration_date=card.expiration_date,
+        status=card.status,
         internet_payments_enabled=card.internet_payments_enabled,
-        cash_withdrawal_enabled=card.cash_withdrawal_enabled, limit=card.limit,
+        cash_withdrawal_enabled=card.cash_withdrawal_enabled,
+        limit=card.limit,
     )
 
-def list_accounts(db: Session, client_id: uuid.UUID) -> list[Account]:
-    return list(db.scalars(select(Account).where(Account.client_id == client_id)))
 
-def get_own_account(db: Session, account_id: uuid.UUID, me: uuid.UUID) -> Account:
-    account = db.get(Account, account_id)
-    if account is None or account.client_id != me:
+async def list_accounts(session: AsyncSession, client_id: UUID) -> list[Account]:
+    accounts = await session.scalars(
+        select(Account)
+        .where(Account.client_id == client_id)
+        .order_by(Account.account_id)
+    )
+    return list(accounts.all())
+
+
+async def get_own_account(
+    session: AsyncSession,
+    account_id: UUID,
+    client_id: UUID,
+    *,
+    lock: bool = False,
+) -> Account:
+    query = select(Account).where(
+        Account.account_id == account_id, Account.client_id == client_id
+    )
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    account = await session.scalar(query)
+    if account is None:
         raise HTTPException(404, "Счёт не найден")
     return account
 
-def account_detail(db: Session, account: Account) -> AccountDetailOut:
-    cards = db.scalars(select(Card).where(Card.account_id == account.account_id))
+
+async def lock_owned_accounts(
+    session: AsyncSession, client_id: UUID, account_ids: list[UUID]
+) -> dict[UUID, Account]:
+    # Берём блокировки в одном порядке для встречных переводов.
+    accounts = {}
+    for account_id in sorted(set(account_ids)):
+        accounts[account_id] = await get_own_account(
+            session, account_id, client_id, lock=True
+        )
+    return accounts
+
+
+async def list_cards(
+    session: AsyncSession, account_id: UUID, client_id: UUID
+) -> list[Card]:
+    account = await get_own_account(session, account_id, client_id)
+    cards = await session.scalars(
+        select(Card)
+        .where(Card.account_id == account.account_id)
+        .order_by(Card.card_id)
+    )
+    return list(cards.all())
+
+
+async def account_detail(
+    session: AsyncSession, account: Account
+) -> AccountDetailOut:
+    cards = await list_cards(session, account.account_id, account.client_id)
     out = AccountDetailOut.model_validate(account)
-    out.cards = [card_out(c) for c in cards]
+    out.cards = [card_out(card) for card in cards]
     return out
 
-def get_own_card(db: Session, card_id: uuid.UUID, me: uuid.UUID) -> tuple[Card, Account]:
-    card = db.get(Card, card_id)
-    account = db.get(Account, card.account_id) if card else None
-    if card is None or account is None or account.client_id != me:
+
+async def account_statement(
+    session: AsyncSession,
+    client_id: UUID,
+    account_id: UUID,
+    limit: int,
+    offset: int,
+):
+    # Импорт здесь исключает цикл: payments обращается к products за счетами.
+    from payments.service import list_operations
+
+    await get_own_account(session, account_id, client_id)
+    return await list_operations(session, client_id, account_id, limit, offset)
+
+
+async def get_own_card(
+    session: AsyncSession,
+    card_id: UUID,
+    client_id: UUID,
+    *,
+    lock: bool = False,
+) -> tuple[Card, Account]:
+    account_id = await session.scalar(
+        select(Card.account_id)
+        .join(Account, Card.account_id == Account.account_id)
+        .where(Card.card_id == card_id, Account.client_id == client_id)
+    )
+    if account_id is None:
+        raise HTTPException(404, "Карта не найдена")
+    account = await get_own_account(session, account_id, client_id, lock=lock)
+    query = select(Card).where(
+        Card.card_id == card_id, Card.account_id == account.account_id
+    )
+    # Один порядок блокировок для всех операций: сначала счёт, затем карта.
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    card = await session.scalar(query)
+    if card is None:
         raise HTTPException(404, "Карта не найдена")
     return card, account
 
-def change_status(db: Session, card: Card, new_status: str, allowed_from: tuple[str, ...]) -> Card:
+
+def card_requisites(card: Card, account: Account) -> CardRequisitesOut:
+    return CardRequisitesOut(
+        card_number=card.card_number,
+        expiration_date=card.expiration_date,
+        account_number=account.account_number,
+    )
+
+
+def check_active_account(account: Account) -> None:
+    if account.status != "Активен":
+        raise HTTPException(409, "Счёт не активен")
+
+
+def check_active_card(card: Card) -> None:
+    if card.status != "Активна":
+        raise HTTPException(409, "Карта не активна")
+    if card.expiration_date < date.today():
+        raise HTTPException(409, "Срок действия карты истёк")
+
+
+def check_amount(amount: Decimal) -> None:
+    if (
+        not amount.is_finite()
+        or amount <= 0
+        or amount > MAX_AMOUNT
+        or amount.quantize(Decimal("0.01")) != amount
+    ):
+        raise HTTPException(422, "Некорректная сумма")
+
+
+async def check_card_payment(
+    session: AsyncSession,
+    card_id: UUID,
+    account: Account,
+    client_id: UUID,
+    amount: Decimal,
+) -> None:
+    card, _ = await get_own_card(session, card_id, client_id)
+    if card.account_id != account.account_id:
+        raise HTTPException(422, "Карта не относится к счёту списания")
+    card, _ = await get_own_card(session, card_id, client_id, lock=True)
+    check_active_card(card)
+    if not card.internet_payments_enabled:
+        raise HTTPException(409, "Интернет-платежи по карте отключены")
+    # Нулевой лимит в существующей модели — лимит не установлен.
+    if card.limit > 0 and amount > card.limit:
+        raise HTTPException(409, "Превышен лимит карты")
+
+
+async def debit_account(
+    session: AsyncSession,
+    account_id: UUID,
+    client_id: UUID,
+    amount: Decimal,
+    *,
+    card_id: UUID | None = None,
+) -> Account:
+    check_amount(amount)
+    account = await get_own_account(session, account_id, client_id, lock=True)
+    check_active_account(account)
+    if card_id is not None:
+        await check_card_payment(session, card_id, account, client_id, amount)
+    if account.balance < amount:
+        raise HTTPException(409, "Недостаточно средств")
+    account.balance -= amount
+    await session.flush()
+    return account
+
+
+async def credit_account(
+    session: AsyncSession,
+    account_id: UUID,
+    client_id: UUID,
+    amount: Decimal,
+) -> Account:
+    check_amount(amount)
+    account = await get_own_account(session, account_id, client_id, lock=True)
+    check_active_account(account)
+    if account.balance + amount > MAX_AMOUNT:
+        raise HTTPException(409, "Превышен максимальный баланс")
+    account.balance += amount
+    await session.flush()
+    return account
+
+
+async def transfer_between_own_accounts(
+    session: AsyncSession,
+    source_account_id: UUID,
+    destination_account_id: UUID,
+    client_id: UUID,
+    amount: Decimal,
+    *,
+    card_id: UUID | None = None,
+) -> tuple[Account, Account]:
+    check_amount(amount)
+    if source_account_id == destination_account_id:
+        raise HTTPException(422, "Счета списания и зачисления должны различаться")
+    accounts = await lock_owned_accounts(
+        session, client_id, [source_account_id, destination_account_id]
+    )
+    source = accounts[source_account_id]
+    destination = accounts[destination_account_id]
+    check_active_account(source)
+    check_active_account(destination)
+    if source.currency != destination.currency:
+        raise HTTPException(422, "Перевод между счетами в разных валютах недоступен")
+    if card_id is not None:
+        await check_card_payment(session, card_id, source, client_id, amount)
+    if source.balance < amount:
+        raise HTTPException(409, "Недостаточно средств")
+    if destination.balance + amount > MAX_AMOUNT:
+        raise HTTPException(409, "Превышен максимальный баланс")
+    source.balance -= amount
+    destination.balance += amount
+    await session.flush()
+    return source, destination
+
+
+async def change_status(
+    session: AsyncSession,
+    card: Card,
+    new_status: str,
+    allowed_from: tuple[str, ...],
+) -> Card:
     if card.status not in allowed_from:
-        raise HTTPException(409, f"Нельзя выполнить действие: карта в статусе «{card.status}»")
+        raise HTTPException(
+            409, f"Нельзя выполнить действие: карта в статусе «{card.status}»"
+        )
     card.status = new_status
-    db.commit()
+    await session.commit()
     return card
 
-def update_settings(db: Session, card: Card, data: CardSettingsIn) -> Card:
+
+async def update_settings(
+    session: AsyncSession, card: Card, data: CardSettingsIn
+) -> Card:
     if card.status in ("Заблокирована", "Закрыта"):
         raise HTTPException(409, "Настройки недоступны для заблокированной или закрытой карты")
     changes = data.model_dump(exclude_unset=True, exclude_none=True)
@@ -57,5 +285,57 @@ def update_settings(db: Session, card: Card, data: CardSettingsIn) -> Card:
         raise HTTPException(400, "Не указано, что менять")
     for field, value in changes.items():
         setattr(card, field, value)
-    db.commit()
+    await session.commit()
     return card
+
+
+async def reissue_card(
+    session: AsyncSession, card: Card, account: Account
+) -> Card:
+    check_active_account(account)
+    if card.status == "Закрыта":
+        raise HTTPException(409, "Закрытую карту нельзя перевыпустить")
+
+    # Учебный номер, не относящийся к платёжной сети.
+    while True:
+        number = f"000000{secrets.randbelow(10**10):010d}"
+        if await session.scalar(select(Card.card_id).where(Card.card_number == number)) is None:
+            break
+
+    today = date.today()
+    replacement = Card(
+        account_id=account.account_id,
+        card_number=number,
+        card_type=card.card_type,
+        expiration_date=date(today.year + 3, today.month, 1),
+        status="Активна",
+        internet_payments_enabled=card.internet_payments_enabled,
+        cash_withdrawal_enabled=card.cash_withdrawal_enabled,
+        limit=card.limit,
+    )
+    card.status = "Закрыта"
+    card.pin_hash = None
+    session.add(replacement)
+    await session.commit()
+    await session.refresh(replacement)
+    return replacement
+
+
+async def change_pin(
+    session: AsyncSession, card: Card, account: Account, data: CardPinIn
+) -> None:
+    check_active_account(account)
+    check_active_card(card)
+    old_pin = data.old_pin.get_secret_value() if data.old_pin else None
+    if card.pin_hash:
+        if old_pin is None:
+            raise HTTPException(400, "Укажите текущий ПИН-код")
+        valid, _ = await run_in_threadpool(
+            password_helper.verify_and_update, old_pin, card.pin_hash
+        )
+        if not valid:
+            raise HTTPException(403, "Неверный текущий ПИН-код")
+    card.pin_hash = await run_in_threadpool(
+        password_helper.hash, data.pin.get_secret_value()
+    )
+    await session.commit()

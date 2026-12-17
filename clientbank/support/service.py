@@ -4,8 +4,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.models.payments import Operation
-from core.models.products import Account
+from payments.service import get_operation_for_client as get_payment_operation_for_client
 from core.models.support import SupportRequest
 from faq.service import get_faq
 from support.schemas import RequestIn, RequestUpdate
@@ -20,15 +19,7 @@ async def get_operation_for_client(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Нет операции"
         )
-    operation = await session.get(Operation, data.operation_id)
-    account = (
-        await session.get(Account, operation.source_account_id) if operation else None
-    )
-    if account is None or account.client_id != client_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Операция не найдена"
-        )
-    return operation
+    return await get_payment_operation_for_client(session, client_id, data.operation_id)
 
 
 async def list_requests(
