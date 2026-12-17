@@ -61,7 +61,14 @@ poetry run uvicorn support.main:app --port 8004 --no-access-log
 | faq 8003 | Клиент | GET /faq?category=Карты&q=оплата, GET /faq/{faq_id}, PUT /faq/{faq_id}/vote |
 | faq | Администратор | POST /faq, PUT /faq/{faq_id}, DELETE /faq/{faq_id} |
 | support 8004 | Владелец | POST /support/requests/open/, GET /support/requests/all/, GET /support/requests/{request_id}, PATCH /support/requests/{request_id}/update/ |
-| support | Администратор | PATCH /support/requests/{request_id}/status |
+| clients | Владелец | DELETE /clients/me/photo/ |
+| clients | Владелец | GET /clients/documents/types/, GET /clients/documents/main/, GET /clients/documents/{document_id} |
+| faq | Клиент | GET /faq/categories |
+| support | Оператор или администратор | PATCH /support/requests/{request_id}/status (совместимость) |
+| support | Оператор или администратор | GET /support/employees/requests/, GET /support/employees/requests/new/, GET /support/employees/requests/my/, GET /support/employees/requests/{request_id} |
+| support | Оператор или администратор | PATCH /support/employees/requests/{request_id}/assign, PATCH /support/employees/requests/{request_id}/status, PATCH /support/employees/requests/{request_id}/dispute |
+| support | Владелец | GET и POST /support/chats/, GET и POST /support/chats/{chat_id}/messages |
+| support | Оператор или администратор | GET /support/employees/chats/, GET и POST /support/employees/chats/{chat_id}/messages |
 
 Регистрация принимает JSON с last_name, first_name, birth_date, phone, email и password.
 Вход принимает форму username (email) и password. Ответ 204 устанавливает две HttpOnly-cookie.
@@ -72,14 +79,25 @@ bank_session содержит access JWT (по умолчанию 1 час), ban
 При 401 на обновлении войдите снова. POST /auth/logout отзывает текущую
 refresh-сессию и удаляет обе cookie. Скопированный JWT действует до истечения срока. Для HTTPS
 задайте APP_CONFIG__AUTH__COOKIE_SECURE=true. Контактный email профиля меняется
-отдельно от логина. Права сотрудника назначает администратор базы через
-client_credentials.is_superuser. Регистрация их не выдаёт.
+отдельно от логина. Правило можно изменить при добавлении подтверждения нового адреса.
+Роль задаётся в client_credentials.role. При регистрации назначается client.
+Роль support_operator открывает очередь и чаты, bank_employee пока не имеет специальных маршрутов.
+Роль admin и флаг is_superuser дают права администратора, включая управление FAQ и работу оператора.
+Клиентские маршруты во всех ролях показывают только собственные данные.
 
 Для изменения и удаления документа передайте document_id в строке запроса.
 При наличии зависимых записей удаление профиля возвращает 409.
 Оценка {"helpful":true} заменяет предыдущую оценку клиента.
 Обращение принимает reason, description и необязательные faq_id и operation_id.
-Клиент редактирует только новое обращение. Администратор передаёт поле status.
+Клиент редактирует только новое обращение. Оператор фильтрует очередь по параметру status.
+PATCH assign без тела закрепляет обращение и переводит его в работу.
+Только ответственный или администратор может принять решение и закрыть обращение
+через PATCH status с телом `{"status":"Закрыто"}`. Ответственный при этом сохраняется.
+Для спора сначала нужен PATCH dispute с полями dispute_result («Удовлетворён» или «Отклонён»)
+и decision_text. Решение однократное. Оно не изменяет саму операцию.
+Для нового чата передайте {} или request_id своего обращения в JSON.
+Для сообщения передайте `{"text":"Вопрос"}`. sender содержит UUID клиента или учётной записи оператора,
+sender_role показывает сторону. Историю запрашивают через GET.
 Допустимая последовательность — Создано → В работе → Закрыто.
 
 ## Тесты
@@ -87,3 +105,34 @@ client_credentials.is_superuser. Регистрация их не выдаёт.
 После установки зависимостей выполните `poetry run python -m pytest -q`.
 Для каждого теста создаётся отдельная SQLite в памяти с внешними ключами.
 Docker и .env не нужны. PostgreSQL-специфичные запросы и миграции проверяйте отдельно.
+
+## Профиль и документы
+
+Аватар хранится как ссылка HTTP(S) до 500 символов. PATCH с avatar_url равным null
+или DELETE /clients/me/photo/ очищает ссылку. Тип связи обозначает роль второго клиента.
+Родитель должен быть совершеннолетним, ребёнок младше 18 лет.
+
+Поле document_type принимает название из GET /clients/documents/types/.
+Дата issue_date обязательна для всех типов. Для удостоверений личности нужны series и issued_by.
+Применяются учебные форматы без проверки контрольных сумм.
+
+| Тип | Категория | Серия | Цифр в номере |
+|---|---|---|---|
+| Паспорт РФ | Удостоверения личности | 4 цифры | 6 |
+| Загранпаспорт | Удостоверения личности | 2 цифры | 7 |
+| Свидетельство о рождении | Удостоверения личности | Например IV-АБ, только для несовершеннолетних | 6 |
+| СНИЛС | Госуслуги | Нет | 11 |
+| ИНН | Госуслуги | Нет | 12 |
+
+В основных документах возвращаются паспорт РФ и СНИЛС.
+Миграция сохраняет исходное название в legacy_type. Неизвестные названия останавливают
+миграцию со списком для ручного сопоставления. Старые реквизиты проверяются при редактировании.
+
+## Развитие
+
+- Управление справочником администратором и дополнительные документы. Для удостоверений личности — иностранный документ, для госуслуг — ОМС.
+  Для категории «Транспорт» — водительское удостоверение, СТС, ПТС, ОСАГО и каско. Для «Другое» — военный билет и страховка ВЗР.
+- Подтверждение связи второй стороной, автоматическая обратная связь и законный представитель.
+- Подбор ответа FAQ по сообщению и автоматическая передача оператору.
+- Системные сообщения и уведомления банка, обновления в реальном времени через WebSocket.
+- Отдельные функции роли bank_employee.

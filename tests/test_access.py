@@ -18,6 +18,9 @@ async def test_auth(guest):
         phone="1234567890",
         password="random-test",
     )
+    assert (
+        await guest.post("/auth/register", json=dict(data, first_name="123"))
+    ).status_code == 422
     res = await guest.post("/auth/register", json=data)
     assert res.status_code == 201
     assert "password" not in res.text and not res.json()["is_superuser"]
@@ -82,7 +85,10 @@ async def test_profile(client, second_client_obj):
     )
     assert res.json()["client_id"] != str(second_client_obj.client_id)
     assert (
-        await client.patch("/clients/me/photo/update/", json={"avatar_url": "photo"})
+        await client.patch(
+            "/clients/me/photo/update/",
+            json={"avatar_url": "https://example.org/photo"},
+        )
     ).status_code == 200
     assert (await client.delete("/clients/me/delete")).status_code == 204
     assert (await client.get("/clients/me/info/")).status_code == 401
@@ -91,9 +97,9 @@ async def test_profile(client, second_client_obj):
 async def test_documents(client, authorize, second_client_obj):
     base = "/clients/documents"
     data = dict(
-        document_type="Passport",
-        series="123",
-        number="456",
+        document_type="Паспорт РФ",
+        series="1234",
+        number="456789",
         issued_by="Bank",
         issue_date="2020-01-01",
     )
@@ -101,8 +107,8 @@ async def test_documents(client, authorize, second_client_obj):
     assert res.status_code == 201
     param = "?document_id=" + res.json()["document_id"]
     assert (
-        await client.patch(base + "/update/" + param, json={"number": "789"})
-    ).json()["number"] == "789"
+        await client.patch(base + "/update/" + param, json={"number": "789123"})
+    ).json()["number"] == "789123"
     assert (await client.delete(base + "/delete/" + param)).status_code == 204
     param = (
         "?document_id="
@@ -116,9 +122,13 @@ async def test_documents(client, authorize, second_client_obj):
     assert (await client.delete(base + "/delete/" + param)).status_code == 404
 
 
-async def test_relations(client, second_client_obj):
+async def test_relations(client, second_client_obj, session):
+    from datetime import date
+
+    second_client_obj.birth_date = date.today()
+    await session.commit()
     data = dict(
-        related_client_id=str(second_client_obj.client_id), relation_type="Родитель"
+        related_client_id=str(second_client_obj.client_id), relation_type="Ребёнок"
     )
     await client.post("/clients/relations/add/", json=data)
     assert len((await client.get("/clients/relations/all/")).json()) == 1
@@ -195,7 +205,12 @@ async def test_support(client, session, authorize, second_client_obj):
     assert (await client.get(path)).status_code == 404
     assert (await client.patch(path + "/update/", json=data)).status_code == 404
     assert (await change("Закрыто")).status_code == 422
-    assert (await change("В работе")).json()["status"] == "В работе"
+    assert (await change("В работе")).status_code == 422
+    assert (
+        await client.patch(
+            "/support/employees/requests/" + res.json()["request_id"] + "/assign"
+        )
+    ).json()["status"] == "В работе"
     assert (await change("Закрыто")).json()["closed_at"]
     assert (await change("В работе")).status_code == 422
 

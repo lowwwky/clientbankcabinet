@@ -32,6 +32,19 @@ async def session():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         async with AsyncSession(engine, expire_on_commit=False) as session:
+            from core.models.clients import DocumentType
+
+            session.add_all(
+                DocumentType(name=n, category=c)
+                for n, c in {
+                    "Паспорт РФ": "Удостоверения личности",
+                    "Загранпаспорт": "Удостоверения личности",
+                    "СНИЛС": "Госуслуги",
+                    "ИНН": "Госуслуги",
+                    "Свидетельство о рождении": "Удостоверения личности",
+                }.items()
+            )
+            await session.commit()
             yield session
     finally:
         await engine.dispose()

@@ -48,9 +48,16 @@ async def test_relation_with_self(client, test_client_obj):
     assert r.status_code == 400
 
 
-async def test_relation_duplicate(client, test_client_obj, second_client_obj):
+async def test_relation_duplicate(client, test_client_obj, second_client_obj, session):
+    from datetime import date
+
+    second_client_obj.birth_date = date.today()
+    await session.commit()
     cid = test_client_obj.client_id
-    body = {"related_client_id": str(second_client_obj.client_id), "relation_type": "Родитель"}
+    body = {
+        "related_client_id": str(second_client_obj.client_id),
+        "relation_type": "Ребёнок",
+    }
     assert (await client.post("/clients/relations/add/", json=body)).status_code == 201
     assert (await client.post("/clients/relations/add/", json=body)).status_code == 400
 
@@ -66,7 +73,10 @@ async def test_relation_unknown_related_client(client, test_client_obj):
 async def test_relation_invalid_type(client, test_client_obj, second_client_obj):
     r = await client.post(
         "/clients/relations/add/",
-        json={"related_client_id": str(second_client_obj.client_id), "relation_type": "Друг"},
+        json={
+            "related_client_id": str(second_client_obj.client_id),
+            "relation_type": "Друг",
+        },
     )
     assert r.status_code == 422
 
