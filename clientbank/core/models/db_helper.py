@@ -15,7 +15,7 @@ class DatabaseHelper:
         pool_size: int = 5,
         ):
         self.engine = create_async_engine(
-            url=url,
+            url=url, hide_parameters=True,
             echo=echo,
             echo_pool=echo_pool,
             pool_size = pool_size,

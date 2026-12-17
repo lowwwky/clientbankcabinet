@@ -34,6 +34,7 @@ class SupportRequest(Base):
     request_id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("clients.client_id"), index=True)
     operation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("operations.operation_id"))
+    faq_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("faqs.faq_id", ondelete="SET NULL"))
     reason: Mapped[str] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(200), default="Создано")
@@ -55,3 +56,9 @@ class Faq(Base):
     question: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
     category: Mapped[str] = mapped_column(Text)
+
+
+class FaqVote(Base):
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("clients.client_id", ondelete="CASCADE"), primary_key=True)
+    faq_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("faqs.faq_id", ondelete="CASCADE"), primary_key=True)
+    helpful: Mapped[bool]
