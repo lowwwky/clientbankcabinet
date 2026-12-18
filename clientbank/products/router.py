@@ -8,10 +8,12 @@ from payments.schemas import OperationOut
 from products import service
 from products.schemas import (
     AccountBalanceOut,
+    AccountCreate,
     AccountDetailOut,
     AccountOut,
     AccountRequisitesOut,
     AccountTariffOut,
+    CardCreate,
     CardLimitIn,
     CardOut,
     CardPinIn,
@@ -25,6 +27,13 @@ router = APIRouter(prefix="/products", tags=["Банковские продук�
 @router.get("/accounts", response_model=list[AccountOut])
 async def get_accounts(session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID):
     return await service.list_accounts(session, client_id)
+
+
+@router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
+async def create_account(
+    session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, data: AccountCreate
+):
+    return await service.create_account(session, client_id, data)
 
 
 @router.get("/accounts/{account_id}", response_model=AccountDetailOut)
@@ -62,6 +71,18 @@ async def get_account_cards(
 ):
     cards = await service.list_cards(session, account_id, client_id)
     return [service.card_out(card) for card in cards]
+
+
+@router.post(
+    "/accounts/{account_id}/cards", response_model=CardOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_card(
+    session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID,
+    account_id: UUID, data: CardCreate,
+):
+    card = await service.create_card(session, account_id, client_id, data)
+    return service.card_out(card)
 
 
 @router.get("/accounts/{account_id}/statement", response_model=list[OperationOut])

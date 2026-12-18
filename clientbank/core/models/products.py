@@ -22,7 +22,7 @@ class Account(Base):
 class Card(Base):
     card_id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.account_id"), index=True)
-    card_number: Mapped[str] = mapped_column(String(50))
+    card_number: Mapped[str] = mapped_column(String(50), unique=True)
     card_type: Mapped[str] = mapped_column(String(50))          # Дебетовая / Кредитная / Виртуальная
     expiration_date: Mapped[date] = mapped_column(Date)
     status: Mapped[str] = mapped_column(String(50), default="Активна")  # Активна / Заблокирована / Заморожена / Закрыта

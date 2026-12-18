@@ -119,11 +119,13 @@ poetry run uvicorn payments.main:app --port 8006 --no-access-log
 | Сервис | Метод и путь | Назначение |
 |---|---|---|
 | products | GET /products/accounts | Свои счета |
+| products | POST /products/accounts | Открыть учебный счёт с нулевым балансом |
 | products | GET /products/accounts/{account_id} | Счёт и привязанные карты |
 | products | GET /products/accounts/{account_id}/balance | Баланс |
 | products | GET /products/accounts/{account_id}/requisites | Реквизиты счёта |
 | products | GET /products/accounts/{account_id}/tariff | Тариф |
 | products | GET /products/accounts/{account_id}/cards | Карты счёта |
+| products | POST /products/accounts/{account_id}/cards | Выпустить учебную карту к своему активному счёту |
 | products | GET /products/accounts/{account_id}/statement | Выписка (JSON, limit/offset) |
 | products | GET /products/cards/{card_id} | Карта с маскированным номером |
 | products | GET /products/cards/{card_id}/requisites | Реквизиты своей карты |
@@ -146,9 +148,25 @@ poetry run uvicorn payments.main:app --port 8006 --no-access-log
 | payments | DELETE /favorites/{favorite_id} | Удалить избранное |
 | payments | GET /recipients/recently | Недавние получатели по телефону |
 
-Для демонстрации счета и карты должны быть заранее добавлены в БД (в модели
-проектного решения они приходят из АБС и карточного процессинга).
-При регистрации новые счета автоматически не создаются.
+При регистрации счета автоматически не создаются. Для демонстрации после входа
+откройте счёт запросом POST /products/accounts:
+
+```json
+{"name":"Основной","currency":"RUB","tariff":"standard"}
+```
+
+Баланс нового счёта равен нулю; идентификатор клиента, номер и статус назначает
+сервер. Для пополнения используйте POST /topups. Для выпуска карты передайте
+account_id из ответа создания счёта в POST /products/accounts/{account_id}/cards:
+
+```json
+{"card_type":"Дебетовая"}
+```
+
+Номер карты, срок действия и начальное состояние задаёт сервер; номер учебный,
+не принадлежит реальной платёжной системе. Тип «Кредитная» является только
+учебной категорией карты и не создаёт кредитную линию. Запрещено создавать карты
+для чужого или неактивного счёта. Номера карт уникальны в БД.
 
 Примеры тел запросов (UUID заменить на полученные в GET /products/accounts):
 

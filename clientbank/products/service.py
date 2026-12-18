@@ -1,17 +1,20 @@
 from datetime import date
 from decimal import Decimal
 import secrets
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from fastapi_users.password import PasswordHelper
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from core.models.products import Account, Card
 from products.schemas import (
+    AccountCreate,
     AccountDetailOut,
+    CardCreate,
     CardOut,
     CardPinIn,
     CardRequisitesOut,
@@ -39,6 +42,28 @@ def card_out(card: Card) -> CardOut:
         cash_withdrawal_enabled=card.cash_withdrawal_enabled,
         limit=card.limit,
     )
+
+
+async def create_account(
+    session: AsyncSession, client_id: UUID, data: AccountCreate
+) -> Account:
+    account = Account(
+        client_id=client_id,
+        account_number=f"DEMO-{uuid4().hex}",
+        name=data.name,
+        balance=Decimal("0.00"),
+        currency=data.currency,
+        tariff=data.tariff,
+        status="Активен",
+    )
+    session.add(account)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(409, "Не удалось создать счёт") from exc
+    await session.refresh(account)
+    return account
 
 
 async def list_accounts(session: AsyncSession, client_id: UUID) -> list[Account]:
@@ -289,6 +314,38 @@ async def update_settings(
     return card
 
 
+async def new_card_number(session: AsyncSession) -> str:
+    # Учебный номер, не относящийся к платёжной сети.
+    for _ in range(10):
+        number = f"000000{secrets.randbelow(10**10):010d}"
+        if await session.scalar(select(Card.card_id).where(Card.card_number == number)) is None:
+            return number
+    raise HTTPException(503, "Не удалось подобрать номер карты")
+
+
+async def create_card(
+    session: AsyncSession, account_id: UUID, client_id: UUID, data: CardCreate
+) -> Card:
+    account = await get_own_account(session, account_id, client_id, lock=True)
+    check_active_account(account)
+    today = date.today()
+    card = Card(
+        account_id=account.account_id,
+        card_number=await new_card_number(session),
+        card_type=data.card_type,
+        expiration_date=date(today.year + 3, today.month, 1),
+        status="Активна",
+    )
+    session.add(card)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(409, "Не удалось выпустить карту, повторите запрос") from exc
+    await session.refresh(card)
+    return card
+
+
 async def reissue_card(
     session: AsyncSession, card: Card, account: Account
 ) -> Card:
@@ -296,16 +353,10 @@ async def reissue_card(
     if card.status == "Закрыта":
         raise HTTPException(409, "Закрытую карту нельзя перевыпустить")
 
-    # Учебный номер, не относящийся к платёжной сети.
-    while True:
-        number = f"000000{secrets.randbelow(10**10):010d}"
-        if await session.scalar(select(Card.card_id).where(Card.card_number == number)) is None:
-            break
-
     today = date.today()
     replacement = Card(
         account_id=account.account_id,
-        card_number=number,
+        card_number=await new_card_number(session),
         card_type=card.card_type,
         expiration_date=date(today.year + 3, today.month, 1),
         status="Активна",
@@ -316,7 +367,11 @@ async def reissue_card(
     card.status = "Закрыта"
     card.pin_hash = None
     session.add(replacement)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(409, "Не удалось перевыпустить карту, повторите запрос") from exc
     await session.refresh(replacement)
     return replacement
 

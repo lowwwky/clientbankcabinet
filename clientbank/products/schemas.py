@@ -1,8 +1,23 @@
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+
+
+class AccountCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)] | None = None
+    currency: str = Field("RUB", pattern=r"^[A-Z]{3}$")
+    tariff: Literal["standard", "pro", "business"] = "standard"
+
+
+class CardCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    card_type: Literal["Дебетовая", "Кредитная", "Виртуальная"] = "Дебетовая"
 
 
 class CardOut(BaseModel):
