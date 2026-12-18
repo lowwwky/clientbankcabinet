@@ -3,7 +3,9 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from core.models import SupportRequest, ClientCredential, Client
+from support.models import SupportRequest
+from core.contracts import Identity
+from core.http import call
 from support.schemas import DisputeIn, RequestStatus
 
 
@@ -23,7 +25,7 @@ async def requests(
 
 
 async def get_request(
-    session: AsyncSession, request_id: UUID, actor: ClientCredential | None = None
+    session: AsyncSession, request_id: UUID, actor: Identity | None = None
 ) -> SupportRequest:
     item = await session.get(
         SupportRequest, request_id, with_for_update=actor is not None
@@ -40,21 +42,21 @@ async def get_request(
 
 
 async def assign(
-    session: AsyncSession, request_id: UUID, actor: ClientCredential
+    session: AsyncSession, request_id: UUID, actor: Identity
 ) -> SupportRequest:
     item = await get_request(session, request_id, actor)
     if item.status != "Создано" or item.assigned_employee_id:
         raise HTTPException(422, "Взять в работу можно только новое обращение")
-    person = await session.get(Client, actor.client_id)
+    person = await call("clients", "/clients/me/info/", owner=actor.client_id)
     item.assigned_employee_id = actor.id
-    item.assigned_employee_name = f"{person.first_name} {person.last_name}"
+    item.assigned_employee_name = person["first_name"] + " " + person["last_name"]
     item.status = "В работе"
     await session.commit()
     return item
 
 
 async def change_status(
-    session: AsyncSession, request_id: UUID, actor: ClientCredential, new_status: str
+    session: AsyncSession, request_id: UUID, actor: Identity, new_status: str
 ) -> SupportRequest:
     item = await get_request(session, request_id, actor)
     if item.status != "В работе" or new_status != "Закрыто":
@@ -71,7 +73,7 @@ async def change_status(
 
 
 async def decide(
-    session: AsyncSession, request_id: UUID, actor: ClientCredential, data: DisputeIn
+    session: AsyncSession, request_id: UUID, actor: Identity, data: DisputeIn
 ) -> SupportRequest:
     item = await get_request(session, request_id, actor)
     if not item.operation_id or item.status != "В работе" or item.decided_at:

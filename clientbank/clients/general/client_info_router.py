@@ -2,7 +2,22 @@ from fastapi import APIRouter, status
 
 from clients.schemas import ClientOut, ContactsUpdate, UpdateAvatar
 from clients.service import update_client, remove_client
-from core.dependencies import SESSION_DEPENDENCY, CurrentClient
+from core.dependencies import SESSION_DEPENDENCY, CURRENT_CLIENT_ID
+from clients.models import Client
+from typing import Annotated
+from fastapi import Depends, HTTPException
+
+
+async def get_current_client(
+    session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID
+) -> Client:
+    person = await session.get(Client, client_id)
+    if not person:
+        raise HTTPException(401, "Профиль не найден")
+    return person
+
+
+CurrentClient = Annotated[Client, Depends(get_current_client)]
 
 router = APIRouter(
     prefix="/me",

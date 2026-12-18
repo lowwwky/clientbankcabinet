@@ -3,8 +3,8 @@ from fastapi import HTTPException
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.models import Faq
-from core.models.support import FaqVote
+from faq.models import Faq
+from faq.models import FaqVote
 from faq.schemas import FaqIn, Vote
 
 

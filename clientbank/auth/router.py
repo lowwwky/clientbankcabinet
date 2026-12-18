@@ -10,7 +10,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from auth import service
 from .schemas import ClientRead, RegisterIn
 from .service import register_client
-from core.user_manager import UserManager, get_user_manager
+from auth.user_manager import UserManager, get_user_manager
 
 router = APIRouter(prefix="/auth", tags=["Авторизация"])
 
@@ -43,3 +43,19 @@ async def register(
     user_manager: Annotated[UserManager, Depends(get_user_manager)],
 ):
     return await register_client(session=session, user_manager=user_manager, data=data)
+
+
+from .users import current_credential
+from .models import ClientCredential
+from core.contracts import Identity
+from core.http import InternalId
+
+
+@router.get("/identity", response_model=Identity)
+async def identity(user: Annotated[ClientCredential, Depends(current_credential)]):
+    return user
+
+
+@router.delete("/internal/credential", status_code=204, include_in_schema=False)
+async def revoke(session: SESSION_DEPENDENCY, client_id: InternalId) -> None:
+    await service.remove_credential(session, client_id)

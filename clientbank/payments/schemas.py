@@ -14,8 +14,12 @@ TransferType = Literal[
     "по номеру договора",
 ]
 Amount = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
-Recipient = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-Bank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+Recipient = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
+Bank = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+]
 
 
 class TransferIn(BaseModel):
@@ -87,16 +91,7 @@ class TopupIn(BaseModel):
     description: str | None = Field(None, max_length=2000)
 
 
-class OperationOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    operation_id: UUID
-    source_account_id: UUID
-    operation_type: str
-    amount: Decimal
-    date: datetime
-    status: str
-    description: str | None = None
+from core.contracts import OperationOut
 
 
 class OperationStatusOut(BaseModel):
@@ -114,7 +109,9 @@ class SummaryOut(BaseModel):
 
 
 class FavoriteIn(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
     payment_type: TransferType | None = None
     recipient_data: dict
 

@@ -4,17 +4,19 @@ from hashlib import sha256
 from fastapi import Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import delete
-from core.backend import cookie_transport, get_jwt_strategy
+from auth.backend import cookie_transport, get_jwt_strategy
 from core.config import settings
-from core.models.user import RefreshSession
+from auth.models import RefreshSession
 from fastapi_users.exceptions import UserAlreadyExists
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
 
 from auth.schemas import RegisterIn, ClientCreate
-from core.user_manager import UserManager
-from core.models import ClientCredential, Client
+from auth.user_manager import UserManager
+from auth.models import ClientCredential
+from core.http import call
+from uuid import UUID, uuid4
 
 
 async def register_client(
@@ -22,36 +24,32 @@ async def register_client(
     user_manager: UserManager,
     data: RegisterIn,
 ) -> ClientCredential:
-    client = Client(
-        last_name=data.last_name,
-        first_name=data.first_name,
-        middle_name=data.middle_name,
-        birth_date=data.birth_date,
-        phone=data.phone,
-        email=data.email,
+    client_id = uuid4()
+    await call(
+        "clients",
+        "/clients/internal/profile",
+        owner=client_id,
+        method="POST",
+        data=data.model_dump(mode="json", exclude={"password"}),
     )
-    session.add(client)
-    try:
-        await session.flush()
-    except IntegrityError:
-        await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Такой телефон уже зарегистрирован",
-        )
     try:
         return await user_manager.create(
-            ClientCreate(
-                email=data.email, password=data.password, client_id=client.client_id
-            ),
+            ClientCreate(email=data.email, password=data.password, client_id=client_id),
             safe=True,
         )
     except (UserAlreadyExists, IntegrityError):
         await session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Такая почта уже зарегистрирована",
+        await call(
+            "clients", "/clients/internal/profile", method="DELETE", owner=client_id
         )
+        raise HTTPException(400, "Такая почта уже зарегистрирована")
+
+
+async def remove_credential(session: AsyncSession, client_id: UUID) -> None:
+    await session.execute(
+        delete(ClientCredential).where(ClientCredential.client_id == client_id)
+    )
+    await session.commit()
 
 
 REFRESH_COOKIE = "bank_refresh"

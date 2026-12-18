@@ -46,6 +46,7 @@ class ApiPrefix(BaseModel):
 
 
 class Settings(BaseSettings):
+    service_urls: dict[str, str] = {}
     db: DbSettings
     run: RunConfig = RunConfig()
     api: ApiPrefix = ApiPrefix()

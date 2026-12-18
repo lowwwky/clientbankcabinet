@@ -3,12 +3,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.models import Document
+from clients.models import Document
 from fastapi import HTTPException
 from clients.schemas import DocumentIn
 from datetime import date
 import re
-from core.models.clients import Client, DocumentType
+from clients.models import Client, DocumentType
 
 FORMATS = {
     "Паспорт РФ": (r"[0-9]{4}", 6),

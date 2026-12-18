@@ -4,10 +4,19 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from payments.service import get_operation_for_client as get_payment_operation_for_client
-from core.models.support import SupportRequest
-from faq.service import get_faq
+from core.http import call
+from core.contracts import OperationOut
+from support.models import SupportRequest
+
 from support.schemas import RequestIn, RequestUpdate
+
+
+async def get_payment_operation_for_client(
+    session: AsyncSession, client_id: UUID, operation_id: UUID
+):
+    return OperationOut.model_validate(
+        await call("payments", f"/operations/{operation_id}", owner=client_id)
+    )
 
 
 async def get_operation_for_client(
@@ -57,7 +66,7 @@ async def open_request(
     if data.operation_id:
         await get_operation_for_client(session, client_id, data)
     if data.faq_id:
-        await get_faq(session, data.faq_id, lock=True)
+        await call("faq", f"/faq/{data.faq_id}", owner=client_id)
     request = SupportRequest(client_id=client_id, **data.model_dump())
     if data.operation_id:
         request.dispute_result = "На рассмотрении"

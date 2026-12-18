@@ -2,7 +2,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
-from core.models import Chat, Message
+from support.models import Chat
+from support.models import Message
 from support.service import get_own_request
 from support.schemas import ChatIn, MessageIn, MessageOut
 

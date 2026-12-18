@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, and_
 
-from core.models.clients import ClientRelation
+from clients.models import ClientRelation
 
 
 async def get_relations(
@@ -74,7 +74,8 @@ async def add_client_relation(
 
     if owner_minor == other_minor:
         raise HTTPException(
-            422, "Один из участников должен быть совершеннолетним, другой — младше 18 лет"
+            422,
+            "Один из участников должен быть совершеннолетним, другой — младше 18 лет",
         )
 
     # relation_type описывает роль related-клиента по отношению к owner

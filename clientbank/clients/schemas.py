@@ -89,3 +89,12 @@ class RelationOut(RelationIn):
 
     relation_id: UUID
     client_id: UUID
+
+
+class ProfileIn(BaseModel):
+    last_name: str
+    first_name: str
+    middle_name: str | None = None
+    birth_date: date
+    phone: str
+    email: EmailStr

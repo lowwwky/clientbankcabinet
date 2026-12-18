@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from core.models.products import Account, Card
+from products.models import Account, Card
 from products.schemas import (
     AccountCreate,
     AccountDetailOut,
@@ -110,16 +110,12 @@ async def list_cards(
 ) -> list[Card]:
     account = await get_own_account(session, account_id, client_id)
     cards = await session.scalars(
-        select(Card)
-        .where(Card.account_id == account.account_id)
-        .order_by(Card.card_id)
+        select(Card).where(Card.account_id == account.account_id).order_by(Card.card_id)
     )
     return list(cards.all())
 
 
-async def account_detail(
-    session: AsyncSession, account: Account
-) -> AccountDetailOut:
+async def account_detail(session: AsyncSession, account: Account) -> AccountDetailOut:
     cards = await list_cards(session, account.account_id, account.client_id)
     out = AccountDetailOut.model_validate(account)
     out.cards = [card_out(card) for card in cards]
@@ -133,11 +129,15 @@ async def account_statement(
     limit: int,
     offset: int,
 ):
-    # Импорт здесь исключает цикл: payments обращается к products за счетами.
-    from payments.service import list_operations
+    from core.http import call
 
     await get_own_account(session, account_id, client_id)
-    return await list_operations(session, client_id, account_id, limit, offset)
+    return await call(
+        "payments",
+        "/operations",
+        owner=client_id,
+        params={"account_id": str(account_id), "limit": limit, "offset": offset},
+    )
 
 
 async def get_own_card(
@@ -304,7 +304,9 @@ async def update_settings(
     session: AsyncSession, card: Card, data: CardSettingsIn
 ) -> Card:
     if card.status in ("Заблокирована", "Закрыта"):
-        raise HTTPException(409, "Настройки недоступны для заблокированной или закрытой карты")
+        raise HTTPException(
+            409, "Настройки недоступны для заблокированной или закрытой карты"
+        )
     changes = data.model_dump(exclude_unset=True, exclude_none=True)
     if not changes:
         raise HTTPException(400, "Не указано, что менять")
@@ -318,7 +320,10 @@ async def new_card_number(session: AsyncSession) -> str:
     # Учебный номер, не относящийся к платёжной сети.
     for _ in range(10):
         number = f"000000{secrets.randbelow(10**10):010d}"
-        if await session.scalar(select(Card.card_id).where(Card.card_number == number)) is None:
+        if (
+            await session.scalar(select(Card.card_id).where(Card.card_number == number))
+            is None
+        ):
             return number
     raise HTTPException(503, "Не удалось подобрать номер карты")
 
@@ -341,14 +346,14 @@ async def create_card(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(409, "Не удалось выпустить карту, повторите запрос") from exc
+        raise HTTPException(
+            409, "Не удалось выпустить карту, повторите запрос"
+        ) from exc
     await session.refresh(card)
     return card
 
 
-async def reissue_card(
-    session: AsyncSession, card: Card, account: Account
-) -> Card:
+async def reissue_card(session: AsyncSession, card: Card, account: Account) -> Card:
     check_active_account(account)
     if card.status == "Закрыта":
         raise HTTPException(409, "Закрытую карту нельзя перевыпустить")
@@ -371,7 +376,9 @@ async def reissue_card(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(409, "Не удалось перевыпустить карту, повторите запрос") from exc
+        raise HTTPException(
+            409, "Не удалось перевыпустить карту, повторите запрос"
+        ) from exc
     await session.refresh(replacement)
     return replacement
 
@@ -392,5 +399,81 @@ async def change_pin(
             raise HTTPException(403, "Неверный текущий ПИН-код")
     card.pin_hash = await run_in_threadpool(
         password_helper.hash, data.pin.get_secret_value()
+    )
+    await session.commit()
+
+
+from sqlalchemy import text
+from products.models import MovementReceipt
+from core.contracts import Movement
+
+
+async def reverse(session: AsyncSession, client_id: UUID, data: Movement) -> None:
+    ids = [data.account_id]
+    if data.destination_id:
+        ids.append(data.destination_id)
+    accounts = await lock_owned_accounts(session, client_id, ids)
+    source = accounts[data.account_id]
+    if data.kind == "credit":
+        source.balance -= data.amount
+    else:
+        source.balance += data.amount
+        if data.kind == "transfer":
+            accounts[data.destination_id].balance -= data.amount
+    if any(not 0 <= a.balance <= MAX_AMOUNT for a in accounts.values()):
+        raise HTTPException(409, "Нужна сверка остатков для компенсации")
+
+
+async def move(
+    session: AsyncSession,
+    client_id: UUID,
+    operation_id: UUID,
+    data: Movement,
+    *,
+    cancel: bool,
+) -> None:
+    if (data.kind == "transfer") != (data.destination_id is not None):
+        raise HTTPException(422, "Проверьте счёт назначения")
+    # Блокируем даже ещё не созданную квитанцию. Отмена может прийти первой.
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(:k)"),
+            {"k": int.from_bytes(operation_id.bytes[:8], signed=True)},
+        )
+    receipt = await session.get(MovementReceipt, operation_id)
+    payload = data.model_dump(mode="json")
+    if receipt:
+        if receipt.client_id != client_id or receipt.payload != payload:
+            raise HTTPException(409, "ID уже использован для другой операции")
+        if receipt.cancelled and not cancel:
+            raise HTTPException(409, "Операция отменена")
+        if cancel and not receipt.cancelled:
+            await reverse(session, client_id, data)
+            receipt.cancelled = True
+            await session.commit()
+        return
+    if not cancel:
+        if data.kind == "transfer":
+            await transfer_between_own_accounts(
+                session,
+                data.account_id,
+                data.destination_id,
+                client_id,
+                data.amount,
+                card_id=data.card_id,
+            )
+        elif data.kind == "debit":
+            await debit_account(
+                session, data.account_id, client_id, data.amount, card_id=data.card_id
+            )
+        else:
+            await credit_account(session, data.account_id, client_id, data.amount)
+    session.add(
+        MovementReceipt(
+            operation_id=operation_id,
+            client_id=client_id,
+            payload=payload,
+            cancelled=cancel,
+        )
     )
     await session.commit()

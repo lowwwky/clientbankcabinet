@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Response, status
 
 from core.dependencies import CURRENT_CLIENT_ID, SESSION_DEPENDENCY
-from payments.schemas import OperationOut
+from core.contracts import OperationOut
 from products import service
 from products.schemas import (
     AccountBalanceOut,
@@ -29,7 +29,9 @@ async def get_accounts(session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID
     return await service.list_accounts(session, client_id)
 
 
-@router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED
+)
 async def create_account(
     session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, data: AccountCreate
 ):
@@ -74,12 +76,15 @@ async def get_account_cards(
 
 
 @router.post(
-    "/accounts/{account_id}/cards", response_model=CardOut,
+    "/accounts/{account_id}/cards",
+    response_model=CardOut,
     status_code=status.HTTP_201_CREATED,
 )
 async def create_card(
-    session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID,
-    account_id: UUID, data: CardCreate,
+    session: SESSION_DEPENDENCY,
+    client_id: CURRENT_CLIENT_ID,
+    account_id: UUID,
+    data: CardCreate,
 ):
     card = await service.create_card(session, account_id, client_id, data)
     return service.card_out(card)
@@ -93,7 +98,9 @@ async def get_statement(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    return await service.account_statement(session, client_id, account_id, limit, offset)
+    return await service.account_statement(
+        session, client_id, account_id, limit, offset
+    )
 
 
 @router.get("/cards/{card_id}", response_model=CardOut)
@@ -106,7 +113,10 @@ async def get_card(
 
 @router.get("/cards/{card_id}/requisites", response_model=CardRequisitesOut)
 async def get_card_requisites(
-    session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, card_id: UUID, response: Response
+    session: SESSION_DEPENDENCY,
+    client_id: CURRENT_CLIENT_ID,
+    card_id: UUID,
+    response: Response,
 ):
     card, account = await service.get_own_card(session, card_id, client_id)
     response.headers["Cache-Control"] = "no-store"
@@ -118,7 +128,9 @@ async def block_card(
     session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, card_id: UUID
 ):
     card, _ = await service.get_own_card(session, card_id, client_id, lock=True)
-    await service.change_status(session, card, "Заблокирована", ("Активна", "Заморожена"))
+    await service.change_status(
+        session, card, "Заблокирована", ("Активна", "Заморожена")
+    )
     return service.card_out(card)
 
 
@@ -140,7 +152,11 @@ async def unfreeze_card(
     return service.card_out(card)
 
 
-@router.post("/cards/{card_id}/reissue", response_model=CardOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/cards/{card_id}/reissue",
+    response_model=CardOut,
+    status_code=status.HTTP_201_CREATED,
+)
 async def reissue_card(
     session: SESSION_DEPENDENCY, client_id: CURRENT_CLIENT_ID, card_id: UUID
 ):
@@ -182,3 +198,33 @@ async def update_card_pin(
 ) -> None:
     card, account = await service.get_own_card(session, card_id, client_id, lock=True)
     await service.change_pin(session, card, account, data)
+
+
+from core.http import InternalId
+from core.contracts import Movement
+
+
+@router.post(
+    "/internal/movements/{operation_id}", include_in_schema=False, status_code=204
+)
+async def apply(
+    session: SESSION_DEPENDENCY,
+    client_id: InternalId,
+    operation_id: UUID,
+    data: Movement,
+) -> None:
+    await service.move(session, client_id, operation_id, data, cancel=False)
+
+
+@router.post(
+    "/internal/movements/{operation_id}/cancel",
+    include_in_schema=False,
+    status_code=204,
+)
+async def compensate(
+    session: SESSION_DEPENDENCY,
+    client_id: InternalId,
+    operation_id: UUID,
+    data: Movement,
+) -> None:
+    await service.move(session, client_id, operation_id, data, cancel=True)

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.models.payments import Favorite, Operation, RecentRecipient, Transfer
+from payments.models import Favorite, Operation, RecentRecipient, Transfer
 from payments import gateway
 from payments.schemas import (
     FavoriteIn,
@@ -19,7 +19,8 @@ from payments.schemas import (
     TransferIn,
     TransferOut,
 )
-from products import service as products
+from core.http import call
+from core.contracts import Movement
 
 logger = logging.getLogger("bank.payments")
 
@@ -38,11 +39,11 @@ async def list_operations(
     offset: int = 0,
 ) -> list[Operation]:
     if account_id is not None:
-        await products.get_own_account(session, account_id, client_id)
+        await call("products", f"/products/accounts/{account_id}", owner=client_id)
         account_ids = [account_id]
     else:
-        accounts = await products.list_accounts(session, client_id)
-        account_ids = [account.account_id for account in accounts]
+        accounts = await call("products", "/products/accounts", owner=client_id)
+        account_ids = [UUID(account["account_id"]) for account in accounts]
     if not account_ids:
         return []
     query = (
@@ -62,7 +63,11 @@ async def get_operation(
     if operation is None:
         raise HTTPException(404, "Операция не найдена")
     try:
-        await products.get_own_account(session, operation.source_account_id, client_id)
+        await call(
+            "products",
+            f"/products/accounts/{operation.source_account_id}",
+            owner=client_id,
+        )
     except HTTPException as error:
         if error.status_code != 404:
             raise
@@ -88,9 +93,11 @@ async def summary(
         if month == 12
         else datetime(year, month + 1, 1, tzinfo=timezone.utc)
     )
-    accounts = await products.list_accounts(session, client_id)
+    accounts = await call("products", "/products/accounts", owner=client_id)
     account_ids = [
-        account.account_id for account in accounts if account.currency == currency
+        UUID(account["account_id"])
+        for account in accounts
+        if account["currency"] == currency
     ]
     zero = Decimal("0.00")
     if not account_ids:
@@ -98,10 +105,15 @@ async def summary(
 
     # Движения между своими счетами не являются доходами и расходами клиента.
     query = select(
-        func.sum(case((Operation.operation_type == "Пополнение", Operation.amount), else_=0)),
+        func.sum(
+            case((Operation.operation_type == "Пополнение", Operation.amount), else_=0)
+        ),
         func.sum(
             case(
-                (Operation.operation_type.in_(["Перевод", "Платёж", "Списание"]), Operation.amount),
+                (
+                    Operation.operation_type.in_(["Перевод", "Платёж", "Списание"]),
+                    Operation.amount,
+                ),
                 else_=0,
             )
         ),
@@ -118,8 +130,10 @@ async def summary(
 
 
 async def list_favorites(session: AsyncSession, client_id: UUID) -> list[Favorite]:
-    query = select(Favorite).where(Favorite.client_id == client_id).order_by(
-        Favorite.name, Favorite.favorite_id
+    query = (
+        select(Favorite)
+        .where(Favorite.client_id == client_id)
+        .order_by(Favorite.name, Favorite.favorite_id)
     )
     return list(await session.scalars(query))
 
@@ -149,7 +163,9 @@ async def recent_recipients(
     query = (
         select(RecentRecipient)
         .where(RecentRecipient.client_id == client_id)
-        .order_by(RecentRecipient.last_used_at.desc(), RecentRecipient.recipient_id.desc())
+        .order_by(
+            RecentRecipient.last_used_at.desc(), RecentRecipient.recipient_id.desc()
+        )
     )
     result = []
     seen = set()
@@ -204,8 +220,13 @@ def _failure_description(status: str) -> str:
 
 
 def _operation(
-    account_id: UUID, kind: str, amount: Decimal, description: str | None,
-    *, operation_id: UUID | None = None, status: str = SUCCESS,
+    account_id: UUID,
+    kind: str,
+    amount: Decimal,
+    description: str | None,
+    *,
+    operation_id: UUID | None = None,
+    status: str = SUCCESS,
 ) -> Operation:
     return Operation(
         operation_id=operation_id or uuid4(),
@@ -218,134 +239,164 @@ def _operation(
     )
 
 
+async def execute(
+    session: AsyncSession,
+    client_id: UUID,
+    op: Operation,
+    movement: Movement,
+    gateway_call: Callable[[], str] | None = None,
+    transfer: Transfer | None = None,
+    recipient_name: str | None = None,
+) -> Operation:
+    await call("products", f"/products/accounts/{movement.account_id}", owner=client_id)
+    key = op.operation_id
+    path = f"/products/internal/movements/{key}"
+    payload = movement.model_dump(mode="json")
+    op.status = "В обработке"
+    session.add(op)
+    await session.commit()
+
+    async def cancel():
+        try:
+            await call(
+                "products",
+                path + "/cancel",
+                method="POST",
+                owner=client_id,
+                data=payload,
+            )
+        except HTTPException as error:
+            raise HTTPException(503, f"Нужна сверка операции {key}") from error
+
+    try:
+        await call("products", path, method="POST", owner=client_id, data=payload)
+    except HTTPException as error:
+        if error.status_code >= 500:
+            await cancel()
+            op.status = "Ошибка"
+        else:
+            # Продукты отказали до списания. Не добавляем в выписку.
+            await session.delete(op)
+        await session.commit()
+        raise
+
+    result = _gateway_status(gateway_call) if gateway_call else SUCCESS
+    if result != SUCCESS:
+        await cancel()
+    try:
+        op.status = result
+        if result != SUCCESS:
+            op.description = _failure_description(result)
+        if transfer:
+            session.add(transfer)
+            if result == SUCCESS and transfer.transfer_type == PHONE_TRANSFER:
+                await remember_recipient(
+                    session, client_id, transfer.recipient, recipient_name
+                )
+        if movement.kind == "transfer":
+            session.add(
+                _operation(
+                    movement.destination_id, OWN_CREDIT, movement.amount, op.description
+                )
+            )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        # При потере подтверждения COMMIT сначала проверяем фактический статус.
+        saved = await session.get(Operation, key, populate_existing=True)
+        if saved and saved.status == "В обработке":
+            await cancel()
+            saved.status = "Ошибка"
+            await session.commit()
+        raise
+    return op
+
+
 async def transfer(
     session: AsyncSession, client_id: UUID, data: TransferIn
 ) -> TransferOut:
-    operation_id = uuid4()
-    transfer_id = uuid4()
     own = data.transfer_type == OWN_TRANSFER
     bank = "Внутренний перевод" if own else data.recipient_bank
-    try:
-        if own:
-            destination_id = UUID(data.recipient)
-            await products.transfer_between_own_accounts(
-                session, data.source_account_id, destination_id, client_id,
-                data.amount, card_id=data.card_id,
-            )
-            operation = _operation(
-                data.source_account_id, OWN_DEBIT, data.amount, data.message,
-                operation_id=operation_id,
-            )
-            session.add(
-                _operation(destination_id, OWN_CREDIT, data.amount, data.message)
-            )
-        else:
-            # Все проверки счёта/карты и блокировка строк делаются сервисом products.
-            await products.debit_account(
-                session, data.source_account_id, client_id, data.amount,
-                card_id=data.card_id,
-            )
-            payment_status = _gateway_status(
-                lambda: gateway.send_transfer(
-                    operation_id, data.transfer_type, data.recipient, bank, data.amount
-                )
-            )
-            if payment_status != SUCCESS:
-                # Отменяем списание, затем сохраняем только запись неуспешной операции.
-                await session.rollback()
-            operation = _operation(
-                data.source_account_id, "Перевод", data.amount,
-                data.message if payment_status == SUCCESS else _failure_description(payment_status),
-                operation_id=operation_id, status=payment_status,
-            )
-        session.add(operation)
-        await session.flush()
-        session.add(
-            Transfer(
-                transfer_id=transfer_id,
-                operation_id=operation_id,
-                recipient=data.recipient,
-                recipient_bank=bank,
-                transfer_type=data.transfer_type,
-                message=data.message,
-            )
-        )
-        if data.transfer_type == PHONE_TRANSFER and operation.status == SUCCESS:
-            await remember_recipient(
-                session, client_id, data.recipient, data.recipient_name
-            )
-
-        await session.commit()
-    except Exception:
-        await session.rollback()
-        raise
-
-    return TransferOut(
-        operation_id=operation_id,
-        transfer_id=transfer_id,
-        status=operation.status,
-        amount=operation.amount,
-        source_account_id=operation.source_account_id,
+    op = _operation(
+        data.source_account_id,
+        OWN_DEBIT if own else "Перевод",
+        data.amount,
+        data.message,
+    )
+    details = Transfer(
+        transfer_id=uuid4(),
+        operation_id=op.operation_id,
         recipient=data.recipient,
         recipient_bank=bank,
         transfer_type=data.transfer_type,
-        date=operation.date,
         message=data.message,
-        description=operation.description,
+    )
+    movement = Movement(
+        account_id=data.source_account_id,
+        amount=data.amount,
+        card_id=data.card_id,
+        kind="transfer" if own else "debit",
+        destination_id=UUID(data.recipient) if own else None,
+    )
+    await execute(
+        session,
+        client_id,
+        op,
+        movement,
+        (
+            None
+            if own
+            else lambda: gateway.send_transfer(
+                op.operation_id, data.transfer_type, data.recipient, bank, data.amount
+            )
+        ),
+        details,
+        data.recipient_name,
+    )
+    return TransferOut(
+        operation_id=op.operation_id,
+        transfer_id=details.transfer_id,
+        status=op.status,
+        amount=op.amount,
+        source_account_id=op.source_account_id,
+        recipient=data.recipient,
+        recipient_bank=bank,
+        transfer_type=data.transfer_type,
+        date=op.date,
+        message=data.message,
+        description=op.description,
     )
 
 
-async def pay(
-    session: AsyncSession, client_id: UUID, data: PaymentIn
-) -> Operation:
-    operation_id = uuid4()
-    try:
-        await products.debit_account(
-            session, data.source_account_id, client_id, data.amount,
-            card_id=data.card_id,
-        )
-        payment_status = _gateway_status(
-            lambda: gateway.send_payment(
-                operation_id, data.recipient, data.recipient_bank, data.amount
-            )
-        )
-        description = f"Платёж: {data.recipient} ({data.recipient_bank})"
-        if data.message:
-            description += f". {data.message}"
-        if payment_status != SUCCESS:
-            await session.rollback()
-            description = _failure_description(payment_status)
-        operation = _operation(
-            data.source_account_id, "Платёж", data.amount, description,
-            operation_id=operation_id, status=payment_status,
-        )
-        session.add(operation)
-        await session.commit()
-    except Exception:
-        await session.rollback()
-        raise
-    return operation
+async def pay(session: AsyncSession, client_id: UUID, data: PaymentIn) -> Operation:
+    description = f"Платёж: {data.recipient} ({data.recipient_bank})"
+    if data.message:
+        description += f". {data.message}"
+    op = _operation(data.source_account_id, "Платёж", data.amount, description)
+    movement = Movement(
+        account_id=data.source_account_id,
+        amount=data.amount,
+        kind="debit",
+        card_id=data.card_id,
+    )
+    return await execute(
+        session,
+        client_id,
+        op,
+        movement,
+        lambda: gateway.send_payment(
+            op.operation_id, data.recipient, data.recipient_bank, data.amount
+        ),
+    )
 
 
-async def topup(
-    session: AsyncSession, client_id: UUID, data: TopupIn
-) -> Operation:
-    operation_id = uuid4()
-    try:
-        await products.credit_account(session, data.account_id, client_id, data.amount)
-        payment_status = _gateway_status(
-            lambda: gateway.send_topup(operation_id, data.amount)
-        )
-        if payment_status != SUCCESS:
-            await session.rollback()
-        operation = _operation(
-            data.account_id, "Пополнение", data.amount,
-            data.description if payment_status == SUCCESS else _failure_description(payment_status),
-            operation_id=operation_id, status=payment_status,
-        )
-        session.add(operation)
-        await session.commit()
-    except Exception:
-        await session.rollback()
-        raise
-    return operation
+async def topup(session: AsyncSession, client_id: UUID, data: TopupIn) -> Operation:
+    op = _operation(data.account_id, "Пополнение", data.amount, data.description)
+    movement = Movement(account_id=data.account_id, amount=data.amount, kind="credit")
+    return await execute(
+        session,
+        client_id,
+        op,
+        movement,
+        lambda: gateway.send_topup(op.operation_id, data.amount),
+    )
