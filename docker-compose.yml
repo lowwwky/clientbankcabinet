@@ -1,7 +1,8 @@
 x-app: &app
-  build: .
-  environment:
-    APP_CONFIG__DB__URL: postgresql+asyncpg://user:${POSTGRES_PASSWORD:?}@pg:5432/bankclient
+  environment: &env
+    APP_CONFIG__SERVICE_URLS: '{"auth": "http://auth:8000", "clients": "http://clients:8000", "faq": "http://faq:8000", "support": "http://support:8000", "products": "http://products:8000", "payments": "http://payments:8000"}'
+    APP_CONFIG__DB__POOL_SIZE: 5
+    APP_CONFIG__DB__MAX_OVERFLOW: 5
     APP_CONFIG__AUTH__COOKIE_SECURE: ${APP_CONFIG__AUTH__COOKIE_SECURE:-false}
     APP_CONFIG__AUTH__REFRESH_SECONDS: ${APP_CONFIG__AUTH__REFRESH_SECONDS:-604800}
     APP_CONFIG__AUTH__SECRET: ${APP_CONFIG__AUTH__SECRET:?}
@@ -13,32 +14,85 @@ x-app: &app
 services:
   migrate:
     <<: *app
-    command: alembic -c clientbank/alembic.ini upgrade head
+    build: {context: ., target: migrate}
+    command: ["sh","-ec","alembic -c clientbank/alembic.ini upgrade head && python clientbank/grant_services.py"]
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://user:${POSTGRES_PASSWORD:?}@pg:5432/bankclient
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?run init_services.py}
+      CLIENTS_DB_PASSWORD: ${CLIENTS_DB_PASSWORD:?run init_services.py}
+      FAQ_DB_PASSWORD: ${FAQ_DB_PASSWORD:?run init_services.py}
+      SUPPORT_DB_PASSWORD: ${SUPPORT_DB_PASSWORD:?run init_services.py}
+      PRODUCTS_DB_PASSWORD: ${PRODUCTS_DB_PASSWORD:?run init_services.py}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:?run init_services.py}
+
     depends_on:
       pg:
         condition: service_healthy
   auth:
     <<: *app
+    build:
+      context: .
+      target: service
+      args: {SERVICE: auth}
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://cabinet_auth:${AUTH_DB_PASSWORD:?run init_services.py}@pg:5432/bankclient
     command: uvicorn auth.main:app --host 0.0.0.0 --no-access-log
     ports: ["127.0.0.1:8001:8000"]
   clients:
     <<: *app
+    build:
+      context: .
+      target: service
+      args: {SERVICE: clients}
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://cabinet_clients:${CLIENTS_DB_PASSWORD:?run init_services.py}@pg:5432/bankclient
     command: uvicorn clients.main:app --host 0.0.0.0 --no-access-log
     ports: ["127.0.0.1:8002:8000"]
   faq:
     <<: *app
+    build:
+      context: .
+      target: service
+      args: {SERVICE: faq}
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://cabinet_faq:${FAQ_DB_PASSWORD:?run init_services.py}@pg:5432/bankclient
     command: uvicorn faq.main:app --host 0.0.0.0 --no-access-log
     ports: ["127.0.0.1:8003:8000"]
   support:
     <<: *app
+    build:
+      context: .
+      target: service
+      args: {SERVICE: support}
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://cabinet_support:${SUPPORT_DB_PASSWORD:?run init_services.py}@pg:5432/bankclient
     command: uvicorn support.main:app --host 0.0.0.0 --no-access-log
     ports: ["127.0.0.1:8004:8000"]
   products:
     <<: *app
+    build:
+      context: .
+      target: service
+      args: {SERVICE: products}
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://cabinet_products:${PRODUCTS_DB_PASSWORD:?run init_services.py}@pg:5432/bankclient
     command: uvicorn products.main:app --host 0.0.0.0 --no-access-log
     ports: ["127.0.0.1:8005:8000"]
   payments:
     <<: *app
+    build:
+      context: .
+      target: service
+      args: {SERVICE: payments}
+    environment:
+      <<: *env
+      APP_CONFIG__DB__URL: postgresql+asyncpg://cabinet_payments:${PAYMENTS_DB_PASSWORD:?run init_services.py}@pg:5432/bankclient
     command: uvicorn payments.main:app --host 0.0.0.0 --no-access-log
     ports: ["127.0.0.1:8006:8000"]
   rabbitmq:

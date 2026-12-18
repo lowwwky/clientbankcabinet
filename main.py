@@ -13,10 +13,23 @@ from products.router import router as products_router
 from payments.router import router as payments_router
 
 main_app = create_app(
-    auth_router, clients_router, faq_router, support_router, products_router, payments_router
+    auth_router,
+    clients_router,
+    faq_router,
+    support_router,
+    products_router,
+    payments_router,
 )
 
 if __name__ == "__main__":
+    # В локальном режиме все маршруты обслуживает один порт.
+    from core import http
+    import httpx
+
+    http.transport = httpx.ASGITransport(app=main_app)
     import uvicorn
     from core.config import settings
-    uvicorn.run(main_app, host=settings.run.host, port=settings.run.port, access_log=False)
+
+    uvicorn.run(
+        main_app, host=settings.run.host, port=settings.run.port, access_log=False
+    )

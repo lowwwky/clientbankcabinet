@@ -1,12 +1,35 @@
 # Интернет-кабинет клиента банка
 
-Шесть процессов FastAPI используют общую PostgreSQL bankclient и код core.
-Support проверяет ссылку на FAQ через faq.service.get_faq в той же транзакции.
-Support также проверяет принадлежность операции через payments.service.get_operation_for_client.
-Payments запрашивает и изменяет счета только через функции products.service.
-Так при создании обращения или выполнении перевода не нужен дополнительный HTTP-запрос,
-и изменения можно выполнить в одной транзакции.
-Для запуска каждого процесса нужен весь пакет clientbank.
+## Разделение данных
+
+В Docker каждый сервис собирается из своего каталога, core и utils. В PostgreSQL
+bankclient у каждого своя схема и роль cabinet_<имя сервиса>. В public остаётся
+alembic_version. Все миграции запускает отдельный контейнер migrate.
+Связи между схемами передаются как UUID. Внешние ключи действуют внутри схем.
+
+| Сервис и схема | Таблицы |
+|---|---|
+| auth | client_credentials, refresh_sessions |
+| clients | clients, client_relations, documents, document_types |
+| faq | faqs, faq_votes |
+| support | support_requests, chats, messages |
+| products | accounts, cards, movement_receipts |
+| payments | operations, transfers, favorites, recent_recipients |
+
+Внутренние запросы идут через httpx по имени контейнера и порту 8000.
+Например, support проверяет вопрос через GET http://faq:8000/faq/{id}.
+С компьютера этот же сервис доступен на 127.0.0.1:8003.
+Владелец и права определяются через GET /auth/identity. Запросы от имени клиента
+подписываются на 30 секунд. Ключ подписи общий для доверенных сервисов учебного проекта.
+Регистрация создаёт профиль через clients и удаляет его при конфликте учётной записи.
+До удаления профиля проверяются зависимые счета, обращения, чаты, избранное и недавние получатели.
+Асинхронной очистки ссылок на удалённые вопросы и голосов удалённых клиентов пока нет.
+
+Запуск через main.py предназначен для локальной разработки с одним процессом,
+транспортом httpx ASGI и общей учётной записью БД. Для проверки изоляции запускайте Compose.
+Пароли сервисов генерирует init_services.py, имеющиеся значения сохраняются.
+Храните .env.local вместе с настройками тома. Смена пароля существующей роли
+потребует отдельного ALTER ROLE в PostgreSQL.
 
 ## Запуск в PowerShell
 
@@ -22,6 +45,7 @@ if (!(Test-Path .env.local)) {
         $_ -replace '^POSTGRES_PASSWORD=$', "POSTGRES_PASSWORD=$db" -replace '^APP_CONFIG__AUTH__SECRET=$', "APP_CONFIG__AUTH__SECRET=$key" -replace 'user:password@', "user:${db}@"
     } | Set-Content -Encoding utf8 .env.local
 }
+python init_services.py
 docker compose --env-file .env.local up --build auth clients faq support products payments
 ```
 
@@ -49,6 +73,7 @@ if not path.exists():
                     .replace("APP_CONFIG__AUTH__SECRET=", f"APP_CONFIG__AUTH__SECRET={key}")
                     .replace("user:password@", f"user:{db}@"))
 PYENV
+python3.13 init_services.py
 docker compose --env-file .env.local up --build auth clients faq support products payments
 ```
 
@@ -57,6 +82,7 @@ docker compose --env-file .env.local up --build auth clients faq support product
 ```bash
 poetry env use python3.13
 poetry install --no-root
+poetry run python init_services.py
 docker compose --env-file .env.local up -d --wait pg
 PYTHONPATH=clientbank poetry run alembic -c clientbank/alembic.ini upgrade head
 poetry run python main.py
@@ -70,6 +96,7 @@ poetry run python main.py
 ```powershell
 python -m pip install poetry
 poetry install --no-root
+poetry run python init_services.py
 docker compose --env-file .env.local up -d --wait pg
 $env:PYTHONPATH = "clientbank"
 poetry run alembic -c clientbank/alembic.ini upgrade head
@@ -195,12 +222,21 @@ account_id из ответа создания счёта в POST /products/accou
 карточный процессинг. В месячной статистике внутренние переводы не учитываются
 как доходы/расходы. Неуспешные операции также исключаются.
 
-Межсервисные функции вызываются с общей асинхронной сессией. `products.service`
-проверяет владение счётом/картой и предоставляет функции списания, зачисления
-и перевода; они не делают commit — транзакцию завершает payments.
-Выписка использует `payments.service.list_operations` и общую схему
-`payments.schemas.OperationOut`. Support использует
-`payments.service.get_operation_for_client` с той же схемой.
+### Как проходит перевод
+
+1. Payments проверяет принадлежность счёта через products и фиксирует операцию «В обработке».
+2. Products принимает подписанный POST /products/internal/movements/{operation_id}.
+   Он блокирует счета, меняет остатки и сохраняет квитанцию одной локальной транзакцией.
+3. Payments фиксирует результат. При отказе учебного шлюза или потере ответа он
+   отправляет POST на тот же путь с суффиксом /cancel. Повторы с тем же ID и телом
+   не меняют баланс повторно. Отмена, пришедшая раньше списания, блокирует его.
+4. Если компенсацию подтвердить невозможно, статус остаётся «В обработке».
+   Нужна ручная сверка payments.operations и products.movement_receipts по operation_id.
+   Автоматического восстановления после остановки процесса пока нет.
+   Повтор внешнего POST /transfers создаёт новый ID, поэтому при таймауте сначала проверьте историю.
+
+Products получает выписку через GET /operations, support проверяет спор через
+GET /operations/{operation_id}. Оба маршрута принадлежат payments.
 
 Регистрация принимает JSON с last_name, first_name, birth_date, phone, email и password.
 Вход принимает форму username (email) и password. Ответ 204 устанавливает две HttpOnly-cookie.
