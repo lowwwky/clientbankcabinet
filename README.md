@@ -137,7 +137,7 @@ poetry run uvicorn payments.main:app --port 8006 --no-access-log
 | support | Владелец | GET и POST /support/chats/, GET и POST /support/chats/{chat_id}/messages |
 | support | Оператор или администратор | GET /support/employees/chats/, GET и POST /support/employees/chats/{chat_id}/messages |
 
-### Банковские продукты (8005) и платежи (8006)
+### Банковские продукты (8005) и платежи (8006):
 
 Все маршруты ниже требуют действующей cookie `bank_session`. Идентификатор клиента
 извлекается из JWT; передавать его в запросе не нужно. Чужие и отсутствующие счета,
