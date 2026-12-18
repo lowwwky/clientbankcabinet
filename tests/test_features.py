@@ -2,8 +2,9 @@ import pytest
 from uuid import uuid4
 from datetime import date
 from sqlalchemy import select
-from core.models import ClientCredential, Client
-from core.models.user import UserRole
+from auth.models import ClientCredential
+from clients.models import Client
+from auth.models import UserRole
 from core.dependencies import require_bank_employee
 from fastapi import HTTPException
 
@@ -123,7 +124,7 @@ async def test_relation_age(client, test_client_obj, second_client_obj, session)
 
 
 async def test_categories(guest, authorize, test_client_obj, session):
-    from core.models import Faq
+    from faq.models import Faq
 
     assert (await guest.get("/faq/categories")).status_code == 401
     await authorize(test_client_obj)
@@ -190,7 +191,7 @@ async def test_queue(client, session, authorize, second_client_obj, role):
 
 async def test_dispute(client, actor, session, test_client_obj, monkeypatch):
     from support.employees import employees_service
-    from core.models import SupportRequest
+    from support.models import SupportRequest
     from unittest.mock import AsyncMock
 
     actor.role = UserRole.SUPPORT_OPERATOR
@@ -247,7 +248,7 @@ async def test_chat(
         "sender"
     ] == str(op.id)
     from core.config import settings
-    from core.backend import get_jwt_strategy
+    from auth.backend import get_jwt_strategy
 
     guest.cookies.set(
         settings.auth.cookie_name, await get_jwt_strategy().write_token(first)

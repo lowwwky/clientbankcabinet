@@ -1,9 +1,9 @@
 from uuid import uuid4
 import pytest
-from core.backend import get_jwt_strategy
+from auth.backend import get_jwt_strategy
 from core.config import settings
-from core.models import Faq
-from core.models.support import FaqVote
+from faq.models import Faq
+from faq.models import FaqVote
 
 BASE = "/support/requests"
 FAQ = dict(question="How to pay?", answer="Open payments", category="Payments")

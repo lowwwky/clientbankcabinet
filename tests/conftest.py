@@ -7,9 +7,9 @@ os.environ["APP_CONFIG__DB__URL"] = "postgresql+asyncpg://localhost:1/disabled"
 os.environ["APP_CONFIG__AUTH__COOKIE_SECURE"] = "false"
 
 from sqlalchemy import event
-from core.backend import get_jwt_strategy
+from auth.backend import get_jwt_strategy
 from core.config import settings
-from core.models import ClientCredential
+from auth.models import ClientCredential
 import pytest_asyncio
 from datetime import date
 from httpx import AsyncClient, ASGITransport
@@ -17,12 +17,22 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 
 from main import main_app
-from core.models import Base, Client, db_helper
+from core.models import Base
+from clients.models import Client
+from core.models import db_helper
 
 
 @pytest_asyncio.fixture
-async def session():
-    engine = create_async_engine("sqlite+aiosqlite://")
+async def session(monkeypatch):
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        execution_options={
+            "schema_translate_map": {
+                n: None
+                for n in ["auth", "clients", "support", "payments", "products", "faq"]
+            }
+        },
+    )
 
     @event.listens_for(engine.sync_engine, "connect")
     def enable_fk(connection, record):
@@ -32,7 +42,7 @@ async def session():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            from core.models.clients import DocumentType
+            from clients.models import DocumentType
 
             session.add_all(
                 DocumentType(name=n, category=c)
@@ -45,6 +55,15 @@ async def session():
                 }.items()
             )
             await session.commit()
+            from core import http
+
+            async def local_session():
+                yield session
+
+            monkeypatch.setitem(
+                main_app.dependency_overrides, db_helper.session_getter, local_session
+            )
+            monkeypatch.setattr(http, "transport", ASGITransport(app=main_app))
             yield session
     finally:
         await engine.dispose()

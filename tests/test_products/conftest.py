@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest_asyncio
 
-from core.models.products import Account, Card
+from products.models import Account, Card
 
 
 @pytest_asyncio.fixture

@@ -17,7 +17,7 @@ async def test_category_faq_empty():
     assert await list_faq(session=session, category="Карты") == []
 
 
-async def test_create_request_operation_not_found():
+async def test_create_request_operation_not_found(session):
     db = AsyncMock()
     db.get.return_value = None
     data = SimpleNamespace(operation_id=uuid4())

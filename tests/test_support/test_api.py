@@ -1,13 +1,23 @@
 import pytest_asyncio
-from core.models import Faq
+from faq.models import Faq
 
 
 @pytest_asyncio.fixture
 async def faq_items(session):
-    session.add_all([
-        Faq(question="Как заблокировать карту?", answer="Через раздел «Карты».", category="Карты"),
-        Faq(question="Как сделать перевод?", answer="Через раздел «Платежи».", category="Переводы"),
-    ])
+    session.add_all(
+        [
+            Faq(
+                question="Как заблокировать карту?",
+                answer="Через раздел «Карты».",
+                category="Карты",
+            ),
+            Faq(
+                question="Как сделать перевод?",
+                answer="Через раздел «Платежи».",
+                category="Переводы",
+            ),
+        ]
+    )
     await session.commit()
 
 
